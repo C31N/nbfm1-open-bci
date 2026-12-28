@@ -129,18 +129,32 @@ class RawRingReader:
             time.sleep(0.00005)
 
 def validate_packet(slot:bytes)->tuple:
+    # One exact frame or a complete DMA slot. Establish available bytes
+    # before unpacking a header or trusting a declared payload boundary.
+    if len(slot)<BCI_HEADER_BYTES or len(slot)>BCI_DMA_SLOT_BYTES:
+        raise ValueError("invalid BCI buffer length")
     f=HEADER_STRUCT.unpack_from(slot,0)
     magic,version,header_bytes,packet_bytes=f[:4]
-    if magic!=BCI_PACKET_MAGIC or version!=BCI_PROTOCOL_VERSION or header_bytes!=128:
+    if magic!=BCI_PACKET_MAGIC or version!=BCI_PROTOCOL_VERSION or header_bytes!=BCI_HEADER_BYTES:
         raise ValueError("invalid BCI packet header")
     if crc32c(memoryview(slot)[:124])!=f[-1]: raise ValueError("header CRC32C mismatch")
-    if crc32c(memoryview(slot)[128:packet_bytes])!=f[-2]: raise ValueError("payload CRC32C mismatch")
+    bridge=bool(f[6] & BCI_FLAG_BRIDGE_PAYLOAD)
+    has_fnirs=bool(f[6] & BCI_FLAG_FNIRS_PRESENT)
+    if bridge and has_fnirs:
+        raise ValueError("conflicting BCI packet layouts")
+    expected=(BCI_HEADER_BYTES+BRIDGE_PAYLOAD_STRUCT.size if bridge
+              else BCI_FULL_PACKET_BYTES if has_fnirs else BCI_FAST_PACKET_BYTES)
+    if packet_bytes!=expected or len(slot) not in (packet_bytes,BCI_DMA_SLOT_BYTES):
+        raise ValueError("invalid BCI packet length")
+    if crc32c(memoryview(slot)[BCI_HEADER_BYTES:packet_bytes])!=f[-2]: raise ValueError("payload CRC32C mismatch")
     return f
 
 def parse_slot(slot:bytes)->ParsedPacket:
     f=validate_packet(slot)
     sequence,timestamp_ns,flags,status=f[4],f[5],f[6],f[7]
     packet_bytes=f[3]
+    # DMA padding is outside the payload CRC and must never be decoded.
+    slot=slot[:packet_bytes]
     if flags & BCI_FLAG_BRIDGE_PAYLOAD:
         if packet_bytes!=168: raise ValueError("invalid bridge packet")
         values=BRIDGE_PAYLOAD_STRUCT.unpack_from(slot,128)
