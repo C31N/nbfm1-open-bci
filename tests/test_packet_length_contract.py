@@ -8,7 +8,7 @@ import pytest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'bin'))
 import ring_protocol as r
 
-def valid(layout):
+def valid(layout: 'str') -> 'bytes':
     eeg=np.arange(128,dtype=np.int32)
     meg=-eeg
     if layout=='full':
@@ -23,7 +23,7 @@ def valid(layout):
         return reframe(b,168,r.BCI_FLAG_BRIDGE_PAYLOAD|r.BCI_FLAG_EEG_PRESENT|r.BCI_FLAG_TIMESTAMP_VALID)
     return slot
 
-def reframe(data,declared,flags=None):
+def reframe(data: 'bytes | bytearray',declared: 'int',flags: 'int | None'=None) -> 'bytes':
     """Recalculate CRC for exactly the declared/available synthetic bytes."""
     b=bytearray(data)
     struct.pack_into('<I',b,8,declared)
@@ -34,13 +34,13 @@ def reframe(data,declared,flags=None):
 
 @pytest.mark.parametrize('layout,declared',[('fast',0),('fast',128),('fast',1151),('fast',1153),('fast',2456),('fast',4097),
     ('full',128),('full',1152),('full',2455),('full',2457),('bridge',128),('bridge',167),('bridge',169)])
-def test_wrong_declared_layout_with_matching_crc(layout,declared):
+def test_wrong_declared_layout_with_matching_crc(layout: 'str',declared: 'int') -> 'None':
     packet=reframe(valid(layout),declared)
     with pytest.raises(ValueError):r.validate_packet(packet)
     with pytest.raises(ValueError):r.parse_slot(packet)
 
 @pytest.mark.parametrize('layout',['fast','full','bridge'])
-def test_exact_and_dma_buffers_preserve_valid_payload(layout):
+def test_exact_and_dma_buffers_preserve_valid_payload(layout: 'str') -> 'None':
     slot=valid(layout);n=struct.unpack_from('<I',slot,8)[0]
     compact=r.parse_slot(slot[:n]);dma=r.parse_slot(slot)
     # Padding is not payload: changing it must not affect decoded values.
@@ -57,31 +57,31 @@ def test_exact_and_dma_buffers_preserve_valid_payload(layout):
         np.testing.assert_array_equal(compact.meg,-np.arange(128,dtype=np.float32))
 
 @pytest.mark.parametrize('layout',['fast','full','bridge'])
-def test_truncated_crc_matching_available_bytes(layout):
+def test_truncated_crc_matching_available_bytes(layout: 'str') -> 'None':
     slot=valid(layout);n=struct.unpack_from('<I',slot,8)[0]
     packet=reframe(slot[:n-1],n)
     with pytest.raises(ValueError):r.validate_packet(packet)
     with pytest.raises(ValueError):r.parse_slot(packet)
 
 @pytest.mark.parametrize('layout',['fast','full','bridge'])
-def test_partial_or_oversized_padding_rejected(layout):
+def test_partial_or_oversized_padding_rejected(layout: 'str') -> 'None':
     slot=valid(layout);n=struct.unpack_from('<I',slot,8)[0]
     for packet in (slot[:n+1],slot+b'\0'):
         with pytest.raises(ValueError):r.validate_packet(packet)
         with pytest.raises(ValueError):r.parse_slot(packet)
 
-def test_conflicting_bridge_and_fnirs_layout_rejected():
+def test_conflicting_bridge_and_fnirs_layout_rejected() -> 'None':
     layout=valid('bridge')
     packet=reframe(layout,168,r.BCI_FLAG_BRIDGE_PAYLOAD|r.BCI_FLAG_FNIRS_PRESENT)
     with pytest.raises(ValueError):r.validate_packet(packet)
     with pytest.raises(ValueError):r.parse_slot(packet)
 
 @pytest.mark.parametrize('length',[0,1,127])
-def test_short_header_raises_value_error(length):
+def test_short_header_raises_value_error(length: 'int') -> 'None':
     packet=valid('fast')[:length]
     with pytest.raises(ValueError):r.validate_packet(packet)
     with pytest.raises(ValueError):r.parse_slot(packet)
 
-def test_corrupt_valid_payload_crc_rejected():
+def test_corrupt_valid_payload_crc_rejected() -> 'None':
     packet=bytearray(valid('fast'));packet[128]^=1
     with pytest.raises(ValueError,match='CRC32C'):r.validate_packet(packet)

@@ -11,7 +11,7 @@ FULL=(0xffffffff,)*4
 ZERO=(0,)*4
 BRIDGE=(0xff,0,0,0)
 
-def frame(layout):
+def frame(layout: 'str') -> 'bytes':
     x=np.arange(128,dtype=np.int32)+1
     if layout=='full':return r.build_packet(7,123456789,x,-x,np.arange(256,dtype=np.uint32).reshape(128,2),np.arange(64,dtype=np.uint32).reshape(32,2))
     b=r.build_packet(7,123456789,x,-x)
@@ -22,7 +22,7 @@ def frame(layout):
     if layout=='meg-absent':return mutate(b,{6:r.BCI_FLAG_EEG_PRESENT|r.BCI_FLAG_TIMESTAMP_VALID|r.BCI_FLAG_CALIBRATED,**dict(zip(range(12,16),ZERO)),17:0})
     return b
 
-def mutate(slot,fields,subfields=None):
+def mutate(slot: 'bytes | bytearray',fields: 'dict[int, int]',subfields: 'dict[int, int] | None'=None) -> 'bytes':
     b=bytearray(slot);f=list(r.HEADER_STRUCT.unpack_from(b))
     for i,v in fields.items():f[i]=v
     if subfields:
@@ -41,19 +41,19 @@ def mutate(slot,fields,subfields=None):
  ('bridge',{8:0x7f}),('bridge',{9:1}),('bridge',{16:128}),('bridge',{12:1}),('bridge',{17:1}),
  ('bridge',{6:r.BCI_FLAG_EEG_PRESENT|r.BCI_FLAG_MEG_PRESENT|r.BCI_FLAG_BRIDGE_PAYLOAD}),('bridge',{21:2}),
  ('meg-absent',{12:0xffffffff}),('meg-absent',{17:128})])
-def test_unsupported_header_metadata_rejected_with_valid_crc(layout,fields):
+def test_unsupported_header_metadata_rejected_with_valid_crc(layout: 'str',fields: 'dict[int, int]') -> 'None':
     packet=mutate(frame(layout),fields)
     with pytest.raises(ValueError):r.validate_packet(packet)
     with pytest.raises(ValueError):r.parse_slot(packet)
 
 @pytest.mark.parametrize('subfields',[{2:127},{3:31},{4:1},{5:0},{5:2}])
-def test_unsupported_full_subframe_count_or_format_rejected(subfields):
+def test_unsupported_full_subframe_count_or_format_rejected(subfields: 'dict[int, int]') -> 'None':
     packet=mutate(frame('full'),{},subfields)
     with pytest.raises(ValueError):r.validate_packet(packet)
     with pytest.raises(ValueError):r.parse_slot(packet)
 
 @pytest.mark.parametrize('layout',['fast','full','bridge','meg-absent'])
-def test_supported_payload_exact_and_dma(layout):
+def test_supported_payload_exact_and_dma(layout: 'str') -> 'None':
     b=frame(layout);n=struct.unpack_from('<I',b,8)[0]
     for frame_bytes in (b[:n],b,b[:n]+b'\x9a'*(4096-n)):
         pkt=r.parse_slot(frame_bytes)
