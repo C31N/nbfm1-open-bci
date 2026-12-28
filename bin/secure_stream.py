@@ -15,6 +15,8 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 ENVELOPE_MAGIC = b"BCS1"
 ENVELOPE_VERSION = 1
 FLAG_SPEECH_ALLOWED = 1 << 0
+# Do not evict prior accepted session IDs and reopen replay within this decoder.
+MAX_RETIRED_SESSIONS = 4096
 ENVELOPE_STRUCT = struct.Struct("<4sHHQQ16s12sI")
 PAYLOAD_HEADER_STRUCT = struct.Struct("<fB3x8fII")
 
@@ -120,18 +122,22 @@ class SecureFrameDecoder:
         self.aead: Optional[AESGCM] = None
         self.stream_prefix: Optional[bytes] = None
         self.last_sequence = -1
+        self.retired_sessions: set[bytes] = set()
 
-    def _select_session(self, session_id: bytes, nonce: bytes) -> None:
+    def _candidate_session(self, session_id: bytes, nonce: bytes) -> tuple[AESGCM, bytes, int]:
+        """Resolve candidate state without changing the last accepted session."""
         if self.session_id == session_id:
-            return
+            assert self.aead is not None and self.stream_prefix is not None
+            return self.aead, self.stream_prefix, self.last_sequence
+        if session_id in self.retired_sessions:
+            raise ValueError("retired secure session")
+        if self.session_id is not None and len(self.retired_sessions) >= MAX_RETIRED_SESSIONS:
+            raise ValueError("secure session history exhausted")
         session_key = HKDF(
             algorithm=hashes.SHA256(), length=32, salt=session_id,
             info=b"NBFM-1/local-export/v1"
         ).derive(self.master_key)
-        self.session_id = session_id
-        self.aead = AESGCM(session_key)
-        self.stream_prefix = nonce[:4]
-        self.last_sequence = -1
+        return AESGCM(session_key), nonce[:4], -1
 
     def decode(self, packet: bytes) -> DecryptedFrame:
         if len(packet) < ENVELOPE_STRUCT.size + 16:
@@ -142,13 +148,14 @@ class SecureFrameDecoder:
             raise ValueError("invalid secure frame")
         if len(packet) != ENVELOPE_STRUCT.size + plaintext_len + 16:
             raise ValueError("secure frame length mismatch")
-        self._select_session(session_id, nonce)
-        if nonce[:4] != self.stream_prefix or nonce[4:] != struct.pack(">Q", sequence):
+        candidate_aead, candidate_prefix, candidate_last = self._candidate_session(session_id, nonce)
+        if nonce[:4] != candidate_prefix or nonce[4:] != struct.pack(">Q", sequence):
             raise ValueError("nonce/sequence mismatch")
-        if sequence <= self.last_sequence:
+        if sequence <= candidate_last:
             raise ValueError("replayed/out-of-order frame")
-        assert self.aead is not None
-        plain = self.aead.decrypt(nonce, packet[ENVELOPE_STRUCT.size:], envelope)
+        plain = candidate_aead.decrypt(nonce, packet[ENVELOPE_STRUCT.size:], envelope)
+        if len(plain) < PAYLOAD_HEADER_STRUCT.size:
+            raise ValueError("secure frame payload too short")
         fields = PAYLOAD_HEADER_STRUCT.unpack_from(plain, 0)
         p, speech_valid, *rest = fields
         motor_mean = np.array(rest[:4], dtype=np.float32)
@@ -161,6 +168,14 @@ class SecureFrameDecoder:
         speech = np.frombuffer(plain, dtype="<f4", count=count,
                                offset=PAYLOAD_HEADER_STRUCT.size).reshape(t_steps, vocab).copy()
         allowed = bool(speech_valid) and bool(flags & FLAG_SPEECH_ALLOWED)
+        # Commit only after authentication and complete payload parsing. A
+        # failed foreign frame cannot reset the sequence of the active stream.
+        if self.session_id != session_id:
+            if self.session_id is not None:
+                self.retired_sessions.add(self.session_id)
+            self.session_id = session_id
+            self.aead = candidate_aead
+            self.stream_prefix = candidate_prefix
         self.last_sequence = sequence
         return DecryptedFrame(sequence, timestamp_ns, float(p), allowed,
                               motor_mean, motor_log_std, speech)
