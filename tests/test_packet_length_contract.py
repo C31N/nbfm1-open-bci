@@ -17,6 +17,9 @@ def valid(layout):
     if layout=='bridge':
         b=bytearray(slot)
         r.BRIDGE_PAYLOAD_STRUCT.pack_into(b,128,*range(8),9,10)
+        # Match the public bridge producer (eight analog fields, no MEG),
+        # not the 128-channel header inherited from the fast-frame fixture.
+        struct.pack_into('<4I4IHH',b,32,0xff,0,0,0,0,0,0,0,8,0)
         return reframe(b,168,r.BCI_FLAG_BRIDGE_PAYLOAD|r.BCI_FLAG_EEG_PRESENT|r.BCI_FLAG_TIMESTAMP_VALID)
     return slot
 

@@ -169,6 +169,26 @@ def validate_packet(slot:bytes)->tuple:
     if packet_bytes!=expected or len(slot) not in (packet_bytes,BCI_DMA_SLOT_BYTES):
         raise ValueError("invalid BCI packet length")
     if crc32c(memoryview(slot)[BCI_HEADER_BYTES:packet_bytes])!=f[-2]: raise ValueError("payload CRC32C mismatch")
+    # This parser exposes fixed arrays without per-channel masks. Unsupported
+    # partial channel sets must not be presented as complete observations.
+    flags=f[6]
+    eeg_mask=(0xFF,0,0,0) if bridge else (0xFFFFFFFF,)*4
+    if not flags & BCI_FLAG_EEG_PRESENT or f[8:12]!=eeg_mask or f[16]!=(8 if bridge else BCI_EEG_CHANNELS):
+        raise ValueError("unsupported EEG channel validity")
+    meg_present=bool(flags & BCI_FLAG_MEG_PRESENT)
+    if bridge and meg_present:
+        raise ValueError("bridge payload has no MEG channels")
+    if f[12:16]!=((0xFFFFFFFF,)*4 if meg_present else (0,)*4) or f[17]!=(BCI_MEG_CHANNELS if meg_present else 0):
+        raise ValueError("unsupported MEG channel validity")
+    if f[21]!=BCI_SAMPLE_S32_LE:
+        raise ValueError("unsupported BCI sample format")
+    dimensions=(BCI_FNIRS_LONG_CHANNELS,BCI_FNIRS_SHORT_CHANNELS,BCI_FNIRS_WAVELENGTHS)
+    if f[18:21]!=(dimensions if has_fnirs else (0,0,0)):
+        raise ValueError("unsupported fNIRS header dimensions")
+    if has_fnirs:
+        hdr=FNIRS_HEADER_STRUCT.unpack_from(slot,BCI_FAST_PACKET_BYTES)
+        if hdr[2:5]!=dimensions or hdr[5]!=BCI_FNIRS_U32_INTENSITY_LE:
+            raise ValueError("unsupported fNIRS subframe dimensions or sample format")
     return f
 
 def parse_slot(slot:bytes)->ParsedPacket:
@@ -184,7 +204,8 @@ def parse_slot(slot:bytes)->ParsedPacket:
         return ParsedPacket(sequence,timestamp_ns,flags,status,eeg,np.zeros(128,dtype=np.float32),
                             None,None,int(values[8]),int(values[9]))
     eeg=np.frombuffer(slot,dtype="<i4",count=128,offset=128).astype(np.float32)
-    meg=np.frombuffer(slot,dtype="<i4",count=128,offset=640).astype(np.float32)
+    meg=(np.frombuffer(slot,dtype="<i4",count=128,offset=640).astype(np.float32)
+         if flags & BCI_FLAG_MEG_PRESENT else np.zeros(128,dtype=np.float32))
     long_frame=short_frame=None
     if flags & BCI_FLAG_FNIRS_PRESENT:
         hdr=FNIRS_HEADER_STRUCT.unpack_from(slot,1152)
