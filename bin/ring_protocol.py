@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import mmap
 import os
 from pathlib import Path
@@ -159,6 +160,10 @@ class RawRingReader:
         _validate_ring_counters(p,c,self.slot_count)
         return p,c
     def pop(self,timeout_s:float=0.1)->Optional[bytes]:
+        # Zero is nonblocking. Invalid deadlines must not examine or consume
+        # slots, or turn a finite-wait caller into an unbounded loop.
+        if not math.isfinite(timeout_s) or timeout_s<0:
+            raise ValueError("ring timeout must be finite and nonnegative")
         deadline=time.monotonic()+timeout_s
         while True:
             snapshot=self._read_counters()
