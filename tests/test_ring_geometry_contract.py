@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Pure synthetic file geometry checks; no device or real ring."""
 import sys
-import struct
 from pathlib import Path
 from unittest.mock import patch
 import pytest
