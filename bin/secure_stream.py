@@ -167,7 +167,13 @@ class SecureFrameDecoder:
             raise ValueError("speech tensor length mismatch")
         speech = np.frombuffer(plain, dtype="<f4", count=count,
                                offset=PAYLOAD_HEADER_STRUCT.size).reshape(t_steps, vocab).copy()
-        allowed = bool(speech_valid) and bool(flags & FLAG_SPEECH_ALLOWED)
+        # Authenticated payloads must obey the same explicit speech gate
+        # contract as the exporter, not merely decode conflicting booleans.
+        if speech_valid not in (0, 1) or flags != (FLAG_SPEECH_ALLOWED if speech_valid else 0):
+            raise ValueError("secure speech gate flags mismatch")
+        allowed = bool(speech_valid)
+        if not allowed and np.count_nonzero(speech):
+            raise ValueError("denied speech tensor must be zero")
         # Commit only after authentication and complete payload parsing. A
         # failed foreign frame cannot reset the sequence of the active stream.
         if self.session_id != session_id:
