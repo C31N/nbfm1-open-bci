@@ -53,6 +53,11 @@ def _ring_size(slots:int)->int:
     return RING_CONTROL_BYTES+slots*BCI_DMA_SLOT_BYTES
 
 
+def _validate_ring_counters(p:int,c:int,slots:int)->None:
+    if c>p or p-c>slots:
+        raise RuntimeError("invalid BCI raw ring counters")
+
+
 def _make_crc32c_table() -> tuple[int, ...]:
     out=[]
     for value in range(256):
@@ -107,6 +112,9 @@ class RawRingWriter:
     def push(self,slot:bytes)->bool:
         if len(slot)!=BCI_DMA_SLOT_BYTES: raise ValueError("slot must be exactly 4096 bytes")
         p=self._counter(RING_PRODUCER_OFFSET); c=self._counter(RING_CONSUMER_OFFSET)
+        # The producer owns p; do not write a slot or update drops if the
+        # received control state is outside the ring's capacity.
+        _validate_ring_counters(p,c,self.slot_count)
         if p-c>=self.slot_count:
             self._set_counter(RING_DROPPED_OFFSET,self._counter(RING_DROPPED_OFFSET)+1)
             if not self.overwrite_oldest:return False
@@ -132,21 +140,35 @@ class RawRingReader:
                     or not 1<=slots<=RING_MAX_SLOTS or size!=_ring_size(slots)):
                 raise RuntimeError("invalid BCI raw ring")
             self.slot_count=slots
+            # A moving consumer belongs to a concurrent overwrite, not a
+            # stable corrupt state. The next pop will obtain a new snapshot.
+            self._read_counters()
         except BaseException:
             self.mm.close()
             raise
     def close(self)->None:self.mm.close()
     def _counter(self,o:int)->int:return struct.unpack_from("<Q",self.mm,o)[0]
     def _set_counter(self,o:int,v:int)->None:struct.pack_into("<Q",self.mm,o,int(v))
+    def _read_counters(self)->Optional[tuple[int,int]]:
+        # Overwrite mode can advance c between reads. Bracket p with c to
+        # avoid declaring a stale mixed snapshot corrupt. This is a control
+        # validity check, not a lock or an atomic slot-ownership guarantee.
+        c=self._counter(RING_CONSUMER_OFFSET)
+        p=self._counter(RING_PRODUCER_OFFSET)
+        if c!=self._counter(RING_CONSUMER_OFFSET):return None
+        _validate_ring_counters(p,c,self.slot_count)
+        return p,c
     def pop(self,timeout_s:float=0.1)->Optional[bytes]:
         deadline=time.monotonic()+timeout_s
         while True:
-            p=self._counter(RING_PRODUCER_OFFSET); c=self._counter(RING_CONSUMER_OFFSET)
-            if c<p:
-                idx=c%self.slot_count; off=RING_CONTROL_BYTES+idx*BCI_DMA_SLOT_BYTES
-                slot=bytes(self.mm[off:off+BCI_DMA_SLOT_BYTES])
-                self._set_counter(RING_CONSUMER_OFFSET,c+1)
-                return slot
+            snapshot=self._read_counters()
+            if snapshot is not None:
+                p,c=snapshot
+                if c<p:
+                    idx=c%self.slot_count; off=RING_CONTROL_BYTES+idx*BCI_DMA_SLOT_BYTES
+                    slot=bytes(self.mm[off:off+BCI_DMA_SLOT_BYTES])
+                    self._set_counter(RING_CONSUMER_OFFSET,c+1)
+                    return slot
             if time.monotonic()>=deadline:return None
             time.sleep(0.00005)
 
