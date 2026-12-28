@@ -81,11 +81,16 @@ def main() -> None:
     p.add_argument("--overwrite-oldest", action="store_true")
     p.add_argument("--timestamp-now", action="store_true")
     args = p.parse_args()
-    if args.fs <= 0 or args.fs % 20:
-        raise SystemExit("--fs must be a positive multiple of 20")
+    if not math.isfinite(args.seconds) or args.seconds < 0:
+        p.error("--seconds must be finite and nonnegative (0 means unbounded)")
+    if args.fs <= 0 or args.fs % 20 or args.fs > 1_000_000_000:
+        p.error("--fs must be a positive multiple of 20 with a nonzero nanosecond interval")
+    if args.seed < 0:
+        p.error("--seed must be nonnegative")
 
-    writer = RawRingWriter(args.ring, args.slot_count, args.overwrite_oldest)
+    # Finish input/source setup before creating or replacing the output ring.
     source = SyntheticBCI(args.seed)
+    writer = RawRingWriter(args.ring, args.slot_count, args.overwrite_oldest)
     fnirs_interval = args.fs // 20
     period_ns = 1_000_000_000 // args.fs
     start_wall = time.time_ns()
