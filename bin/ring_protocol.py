@@ -242,6 +242,10 @@ def parse_slot(slot:bytes)->ParsedPacket:
 def build_packet(sequence:int,timestamp_ns:int,eeg:np.ndarray,meg:np.ndarray,
                  fnirs_long:Optional[np.ndarray]=None,fnirs_short:Optional[np.ndarray]=None,
                  fnirs_sample_index:int=0)->bytes:
+    # A full subframe needs both arrays. Do not silently downgrade and
+    # discard supplied data when one optional input is missing.
+    if (fnirs_long is None) != (fnirs_short is None):
+        raise ValueError("fNIRS subframe requires both long and short arrays")
     has_fnirs=fnirs_long is not None and fnirs_short is not None
     packet_bytes=BCI_FULL_PACKET_BYTES if has_fnirs else BCI_FAST_PACKET_BYTES
     flags=BCI_FLAG_EEG_PRESENT|BCI_FLAG_MEG_PRESENT|BCI_FLAG_TIMESTAMP_VALID|BCI_FLAG_CALIBRATED
