@@ -44,6 +44,14 @@ RING_STRUCT = struct.Struct("<8sIIIIQQQQ")
 RING_PRODUCER_OFFSET = 24
 RING_CONSUMER_OFFSET = 32
 RING_DROPPED_OFFSET = 40
+# Same upper layout bound as the independently tested local ring contract.
+RING_MAX_SLOTS = 65536
+
+def _ring_size(slots:int)->int:
+    if type(slots) is not int or not 1<=slots<=RING_MAX_SLOTS:
+        raise ValueError("invalid BCI raw ring slot count")
+    return RING_CONTROL_BYTES+slots*BCI_DMA_SLOT_BYTES
+
 
 def _make_crc32c_table() -> tuple[int, ...]:
     out=[]
@@ -77,17 +85,22 @@ class ParsedPacket:
 
 class RawRingWriter:
     def __init__(self,path:str,slot_count:int=2048,overwrite_oldest:bool=False)->None:
+        # Validate before mkdir/open/truncate; never coerce fractional or bool counts.
+        total=_ring_size(slot_count)
         self.path=Path(path); self.path.parent.mkdir(parents=True,exist_ok=True)
-        self.slot_count=int(slot_count); self.overwrite_oldest=overwrite_oldest
-        total=RING_CONTROL_BYTES+self.slot_count*BCI_DMA_SLOT_BYTES
+        self.slot_count=slot_count; self.overwrite_oldest=overwrite_oldest
         fd=os.open(self.path,os.O_RDWR|os.O_CREAT,0o600)
         try:
             os.ftruncate(fd,total); self.mm=mmap.mmap(fd,total,access=mmap.ACCESS_WRITE)
         finally: os.close(fd)
-        os.chmod(self.path,0o600)
-        self.mm[:]=b"\0"*total
-        RING_STRUCT.pack_into(self.mm,0,RING_MAGIC,RING_VERSION,self.slot_count,
-                              BCI_DMA_SLOT_BYTES,0,0,0,0,time.time_ns())
+        try:
+            os.chmod(self.path,0o600)
+            self.mm[:]=b"\0"*total
+            RING_STRUCT.pack_into(self.mm,0,RING_MAGIC,RING_VERSION,self.slot_count,
+                                  BCI_DMA_SLOT_BYTES,0,0,0,0,time.time_ns())
+        except BaseException:
+            self.mm.close()
+            raise
     def close(self)->None:self.mm.close()
     def _counter(self,o:int)->int:return struct.unpack_from("<Q",self.mm,o)[0]
     def _set_counter(self,o:int,v:int)->None:struct.pack_into("<Q",self.mm,o,int(v))
@@ -107,12 +120,21 @@ class RawRingReader:
     def __init__(self,path:str)->None:
         fd=os.open(path,os.O_RDWR)
         try:
-            size=os.fstat(fd).st_size; self.mm=mmap.mmap(fd,size,access=mmap.ACCESS_WRITE)
+            size=os.fstat(fd).st_size
+            if (not _ring_size(1)<=size<=_ring_size(RING_MAX_SLOTS)
+                    or (size-RING_CONTROL_BYTES)%BCI_DMA_SLOT_BYTES):
+                raise RuntimeError("invalid BCI raw ring file size")
+            self.mm=mmap.mmap(fd,size,access=mmap.ACCESS_WRITE)
         finally: os.close(fd)
-        magic,version,slots,slot_bytes,_,*_=RING_STRUCT.unpack_from(self.mm,0)
-        if magic!=RING_MAGIC or version!=RING_VERSION or slot_bytes!=BCI_DMA_SLOT_BYTES:
-            raise RuntimeError("invalid BCI raw ring")
-        self.slot_count=slots
+        try:
+            magic,version,slots,slot_bytes,_,*_=RING_STRUCT.unpack_from(self.mm,0)
+            if (magic!=RING_MAGIC or version!=RING_VERSION or slot_bytes!=BCI_DMA_SLOT_BYTES
+                    or not 1<=slots<=RING_MAX_SLOTS or size!=_ring_size(slots)):
+                raise RuntimeError("invalid BCI raw ring")
+            self.slot_count=slots
+        except BaseException:
+            self.mm.close()
+            raise
     def close(self)->None:self.mm.close()
     def _counter(self,o:int)->int:return struct.unpack_from("<Q",self.mm,o)[0]
     def _set_counter(self,o:int,v:int)->None:struct.pack_into("<Q",self.mm,o,int(v))
