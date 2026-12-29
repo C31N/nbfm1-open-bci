@@ -40,7 +40,15 @@ def read_csv(path: Path) -> list[dict[str, str]]:
 
 
 def expand_designators(text: str) -> set[str]:
-    return {item.strip() for item in text.split(",") if item.strip()}
+    result: set[str] = set()
+    for item in text.split(","):
+        ref = item.strip()
+        if not ref:
+            continue
+        if ref in result:
+            fail(f"duplicate BOM designator within row: {ref}")
+        result.add(ref)
+    return result
 
 
 def bom_designators(rows: Iterable[dict[str, str]]) -> set[str]:
@@ -51,7 +59,13 @@ def bom_designators(rows: Iterable[dict[str, str]]) -> set[str]:
 
 
 def cpl_designators(rows: Iterable[dict[str, str]]) -> set[str]:
-    return {row["Designator"].strip() for row in rows}
+    result: set[str] = set()
+    for row in rows:
+        ref = row["Designator"].strip()
+        if ref in result:
+            fail(f"duplicate CPL designator: {ref}")
+        result.add(ref)
+    return result
 
 
 def validate_required_files() -> None:
