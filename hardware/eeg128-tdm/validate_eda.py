@@ -123,15 +123,25 @@ def validate_bom_cpl() -> None:
 
 
 def validate_netlist() -> None:
-    rows = read_csv(ROOT / "NETLIST.csv")
-    text = (ROOT / "NETLIST.csv").read_text(encoding="utf-8")
+    present: set[str] = set()
+    with (ROOT / "NETLIST.csv").open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle, strict=True)
+        try:
+            if reader.fieldnames is None or reader.fieldnames.count("Net") != 1:
+                fail("netlist CSV requires exactly one Net column")
+            for row in reader:
+                if None in row or any(value is None for value in row.values()):
+                    fail(f"malformed netlist CSV row at line {reader.line_num}")
+                present.add(row["Net"])
+        except csv.Error as exc:
+            raise RuntimeError(f"malformed netlist CSV at line {reader.line_num}") from exc
 
     for channel in range(128):
         name = f"CH{channel:03d}"
         for polarity in ("P", "N"):
-            if f"{name}_{polarity}_ELECTRODE" not in text:
+            if f"{name}_{polarity}_ELECTRODE" not in present:
                 fail(f"missing electrode net for {name}_{polarity}")
-            if f"{name}_{polarity}_MUX" not in text:
+            if f"{name}_{polarity}_MUX" not in present:
                 fail(f"missing mux net for {name}_{polarity}")
 
     required_nets = {
@@ -157,7 +167,6 @@ def validate_netlist() -> None:
         "AGND",
         "DGND",
     }
-    present = {row["Net"] for row in rows}
     missing = sorted(required_nets - present)
     if missing:
         fail(f"missing required logical nets: {missing}")
