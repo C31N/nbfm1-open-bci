@@ -61,6 +61,9 @@ class TelemetryWriter(_MappedTelemetry):
         self.mm[PREFIX_STRUCT.size:PREFIX_STRUCT.size+BODY_STRUCT.size]=body
         struct.pack_into("<Q",self.mm,8,seq+2)
 
+class TelemetryNotReady(RuntimeError):
+    """The valid telemetry page has not published its first frame."""
+
 class TelemetryReader(_MappedTelemetry):
     def __init__(self,path:str)->None:super().__init__(path,False)
     def read(self,retries:int=100)->Telemetry:
@@ -68,9 +71,16 @@ class TelemetryReader(_MappedTelemetry):
             magic1,seq1=PREFIX_STRUCT.unpack_from(self.mm,0)
             if magic1!=MAGIC:raise RuntimeError("invalid telemetry magic")
             if seq1 & 1:time.sleep(0);continue
-            f=BODY_STRUCT.unpack_from(self.mm,PREFIX_STRUCT.size)
+            if seq1==0:
+                initial_body=bytes(self.mm[PREFIX_STRUCT.size:PREFIX_STRUCT.size+BODY_STRUCT.size])
+            else:
+                f=BODY_STRUCT.unpack_from(self.mm,PREFIX_STRUCT.size)
             magic2,seq2=PREFIX_STRUCT.unpack_from(self.mm,0)
             if magic1==magic2 and seq1==seq2 and not(seq2&1):
+                if seq2==0:
+                    if any(initial_body):
+                        raise RuntimeError("invalid uncommitted telemetry body")
+                    raise TelemetryNotReady("Telemetry not yet published")
                 ts,lat,p99,p,state,*rest=f
                 return Telemetry(ts,lat,p99,p,CODE_TO_STATE.get(state,"UNKNOWN"),
                     np.array(rest[:4],dtype=np.float32),np.array(rest[4:8],dtype=np.float32),

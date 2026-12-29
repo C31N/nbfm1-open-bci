@@ -5,7 +5,7 @@ import argparse
 import time
 from typing import Any
 
-from telemetry_ipc import Telemetry, TelemetryReader
+from telemetry_ipc import Telemetry, TelemetryNotReady, TelemetryReader
 
 
 def as_dict(item: Telemetry) -> dict[str, Any]:
@@ -39,10 +39,14 @@ def terminal(path: str) -> None:
     reader = TelemetryReader(path)
 
     def render() -> Table:
-        item = reader.read()
         table = Table(title="NBFM-1 BCI Live Telemetry")
         table.add_column("Metric")
         table.add_column("Value")
+        try:
+            item = reader.read()
+        except TelemetryNotReady:
+            table.add_row("State", "Waiting for first telemetry frame")
+            return table
         table.add_row("State", item.state)
         table.add_row("P(intent)", f"{item.intent_probability:.3f}")
         table.add_row("Latency", f"{item.latency_ms:.3f} ms")
@@ -62,7 +66,7 @@ def terminal(path: str) -> None:
 
 
 def web(path: str, host: str, port: int) -> None:
-    from fastapi import FastAPI
+    from fastapi import FastAPI, HTTPException
     import uvicorn
 
     reader = TelemetryReader(path)
@@ -70,7 +74,10 @@ def web(path: str, host: str, port: int) -> None:
 
     @app.get("/api/telemetry")
     def telemetry() -> dict[str, Any]:
-        return as_dict(reader.read())
+        try:
+            return as_dict(reader.read())
+        except TelemetryNotReady as exc:
+            raise HTTPException(status_code=503, detail="Telemetry not yet published") from exc
 
     @app.get("/")
     def root() -> dict[str, str]:

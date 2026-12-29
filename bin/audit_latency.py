@@ -15,7 +15,7 @@ from typing import Optional
 
 import numpy as np
 
-from telemetry_ipc import TelemetryReader
+from telemetry_ipc import TelemetryNotReady, TelemetryReader
 
 
 @dataclass
@@ -129,7 +129,11 @@ def collect_telemetry(
     sample_start = sample_end = None
     try:
         while time.monotonic() < end:
-            item = reader.read()
+            try:
+                item = reader.read()
+            except TelemetryNotReady:
+                time.sleep(0.0005)
+                continue
             now = time.monotonic()
             if now - start < warmup:
                 time.sleep(0.0005)
