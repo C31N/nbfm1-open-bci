@@ -92,7 +92,8 @@ def main() -> None:
     source = SyntheticBCI(args.seed)
     writer = RawRingWriter(args.ring, args.slot_count, args.overwrite_oldest)
     fnirs_interval = args.fs // 20
-    period_ns = 1_000_000_000 // args.fs
+    # Divide the full elapsed integer numerator, not each period;
+    # flooring each period accumulates drift at fractional-nanosecond rates.
     start_wall = time.time_ns()
     start_mono = time.perf_counter_ns()
     sequence = 0
@@ -112,7 +113,7 @@ def main() -> None:
                 current_fnirs = 0
             slot = build_packet(
                 sequence=sequence,
-                timestamp_ns=(time.time_ns() if args.timestamp_now else start_wall + sequence * period_ns),
+                timestamp_ns=(time.time_ns() if args.timestamp_now else start_wall + sequence * 1_000_000_000 // args.fs),
                 eeg=source.eeg(t, intent),
                 meg=source.meg(t, intent),
                 fnirs_long=long_frame,
@@ -122,7 +123,7 @@ def main() -> None:
             writer.push(slot)
             sequence += 1
             if not args.no_realtime:
-                target = start_mono + sequence * period_ns
+                target = start_mono + sequence * 1_000_000_000 // args.fs
                 while True:
                     remain = target - time.perf_counter_ns()
                     if remain <= 0:

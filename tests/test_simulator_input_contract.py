@@ -44,7 +44,7 @@ class SimulatorInputContract(unittest.TestCase):
         with patch.object(sys,'argv',['simulator','--ring','SYNTHETIC-NOT-OPENED','--seconds',seconds,'--fs',str(fs),'--seed','0','--no-realtime']),patch.object(sim,'RawRingWriter',Writer),patch.object(sim.time,'time_ns',return_value=1_000_000_000_000):sim.main()
         self.assertEqual(len(packets),expected);self.assertEqual(closed,[True])
         self.assertEqual([x.sequence for x in packets],list(range(expected)))
-        self.assertEqual([x.timestamp_ns for x in packets],[1_000_000_000_000+i*(1_000_000_000//fs) for i in range(expected)])
+        self.assertEqual([x.timestamp_ns for x in packets],[1_000_000_000_000+(i*1_000_000_000)//fs for i in range(expected)])
         self.assertTrue(all(x.eeg.shape==(128,) and x.meg.shape==(128,) for x in packets))
     def test_valid_bounded_demo(self) -> 'None':self.valid('0.003',1000,3)
     def test_valid_zero_duration_explicit_unbounded(self) -> 'None':self.valid('0',1000,3,stop_after=3)
