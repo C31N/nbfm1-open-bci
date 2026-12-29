@@ -64,6 +64,23 @@ def error_excerpt(raw: str) -> str:
     return redact("\n".join(selected[-MAX_LINES:]))[-MAX_SNIPPET:]
 
 
+def read_local_log_tail(path: Path) -> str:
+    """Read recent log bytes without loading an unbounded local file."""
+    with path.open("rb") as stream:
+        end = stream.seek(0, os.SEEK_END)
+        start = max(0, end - MAX_INPUT_BYTES)
+        # One preceding byte identifies a line boundary. Never send a clipped
+        # prefix of a log line: it may omit context needed for redaction.
+        stream.seek(max(0, start - 1))
+        data = stream.read(MAX_INPUT_BYTES + bool(start))
+    if start:
+        previous, data = data[:1], data[1:]
+        if previous not in (b"\n", b"\r"):
+            newline = re.search(rb"[\r\n]", data)
+            data = data[newline.end():] if newline else b""
+    return data.decode("utf-8", errors="replace")
+
+
 def fetch_failed_logs(repo: str, run_id: int) -> str:
     """Use GitHub CLI read-only; never check out the failed commit."""
     if not REPO.fullmatch(repo) or run_id < 1:
@@ -347,7 +364,7 @@ def main() -> int:
         snippet = fetch_routing_artifacts(args.repo, args.run_id)
     else:
         raw = (
-            args.log_file.read_text(encoding="utf-8", errors="replace")[:MAX_INPUT_BYTES]
+            read_local_log_tail(args.log_file)
             if args.log_file else fetch_failed_logs(args.repo, args.run_id)
         )
         snippet = error_excerpt(raw)

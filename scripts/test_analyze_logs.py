@@ -361,5 +361,66 @@ class GeminiLogTests(unittest.TestCase):
             self.assertIn(value, prompt)
 
 
+class LocalLogTailTests(unittest.TestCase):
+    def dry_run(self, data: bytes) -> str:
+        # Exercise the actual CLI in a clean process with only the dry-run
+        # entrypoint; no network, model or external input.
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "synthetic.log"
+            log.write_bytes(data)
+            result = subprocess.run(
+                [sys.executable, str(Path(analyze_logs.__file__).resolve()),
+                 "--repo", "C31N/nbfm1-open-bci", "--log-file", str(log),
+                 "--dry-run"], capture_output=True, text=True, encoding="utf-8",
+                check=False, timeout=10,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("no Gemini request", result.stdout)
+        return result.stdout
+
+    def test_large_local_log_retains_recent_failure(self) -> None:
+        filler = (b"x" * 299 + b"\n") * 6000
+        data = (b"error: obsolete failure\n" + filler
+                + "error: aktuelle Störung mit UTF-8 ä\n".encode())
+        self.assertGreater(len(data), analyze_logs.MAX_INPUT_BYTES)
+        output = self.dry_run(data)
+        self.assertIn("aktuelle Störung mit UTF-8 ä", output)
+        self.assertNotIn("obsolete failure", output)
+
+    def test_byte_budget_not_character_budget(self) -> None:
+        # Under the old character-based slice this prefix was still included.
+        data = (b"error: old marker\n"
+                + ("ä" * 400 + "\n").encode() * 2000
+                + b"error: final marker\n")
+        self.assertGreater(len(data), analyze_logs.MAX_INPUT_BYTES)
+        self.assertLess(len(data.decode()), analyze_logs.MAX_INPUT_BYTES)
+        output = self.dry_run(data)
+        self.assertIn("final marker", output)
+        self.assertNotIn("old marker", output)
+
+    def test_small_log_is_read_unchanged(self) -> None:
+        output = self.dry_run("context ä\r\nerror: short log\r\n".encode())
+        self.assertIn("context ä", output)
+        self.assertIn("error: short log", output)
+
+    def test_clipped_initial_line_does_not_become_context(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "synthetic.log"
+            log.write_bytes(b"partial" * 15 + b"\nerror: new\n")
+            with mock.patch.object(analyze_logs, "MAX_INPUT_BYTES", 30):
+                self.assertEqual(analyze_logs.read_local_log_tail(log), "error: new\n")
+
+    def test_exact_line_boundary_and_no_full_line(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "synthetic.log"
+            last = "error: ä\n".encode()
+            log.write_bytes(b"older\r\n" + last)
+            with mock.patch.object(analyze_logs, "MAX_INPUT_BYTES", len(last)):
+                self.assertEqual(analyze_logs.read_local_log_tail(log), last.decode())
+            log.write_bytes(b"x" * 100)
+            with mock.patch.object(analyze_logs, "MAX_INPUT_BYTES", 20):
+                self.assertEqual(analyze_logs.read_local_log_tail(log), "")
+
+
 if __name__ == "__main__":
     unittest.main()
