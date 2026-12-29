@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict, dataclass
 import json
-import math
 import os
 from pathlib import Path
 import signal
@@ -22,30 +21,37 @@ from telemetry_ipc import TelemetryReader
 @dataclass
 class LatencyStats:
     samples: int
-    p50_ms: float
-    p99_ms: float
-    p999_ms: float
-    mean_ms: float
-    max_ms: float
-    sub_5ms_fraction: float
+    p50_ms: float | None
+    p99_ms: float | None
+    p999_ms: float | None
+    mean_ms: float | None
+    max_ms: float | None
+    sub_5ms_fraction: float | None
 
 
 @dataclass
 class JitterStats:
-    median_wall_minus_hardware_ms: float
-    p99_abs_jitter_ms: float
-    p999_abs_jitter_ms: float
-    max_abs_jitter_ms: float
+    median_wall_minus_hardware_ms: float | None
+    p99_abs_jitter_ms: float | None
+    p999_abs_jitter_ms: float | None
+    max_abs_jitter_ms: float | None
 
 
-def percentile(values: np.ndarray, q: float) -> float:
-    return float(np.percentile(values, q)) if values.size else math.nan
+def percentile(values: np.ndarray, q: float) -> float | None:
+    return float(np.percentile(values, q)) if values.size else None
+
+
+def checked_latencies(values: list[float]) -> np.ndarray:
+    a = np.asarray(values, dtype=np.float64)
+    if not np.all(np.isfinite(a)) or np.any(a < 0):
+        raise ValueError("latency evidence must be finite and nonnegative")
+    return a
 
 
 def latency_stats(values: list[float]) -> LatencyStats:
-    a = np.asarray(values, dtype=np.float64)
+    a = checked_latencies(values)
     if not a.size:
-        return LatencyStats(0, math.nan, math.nan, math.nan, math.nan, math.nan, math.nan)
+        return LatencyStats(0, None, None, None, None, None, None)
     return LatencyStats(
         int(a.size),
         percentile(a, 50),
@@ -58,9 +64,9 @@ def latency_stats(values: list[float]) -> LatencyStats:
 
 
 def jitter_stats(values: list[float]) -> JitterStats:
-    a = np.asarray(values, dtype=np.float64)
+    a = checked_latencies(values)
     if not a.size:
-        return JitterStats(math.nan, math.nan, math.nan, math.nan)
+        return JitterStats(None, None, None, None)
     median = float(np.median(a))
     jitter = np.abs(a - median)
     return JitterStats(median, percentile(jitter, 99), percentile(jitter, 99.9), float(jitter.max()))
@@ -218,6 +224,10 @@ def run_phase(root: Path, seconds: float, saturation: bool, hop_samples: int) ->
         }
 
 
+def format_ms(value: float | None) -> str:
+    return "Not available" if value is None else f"{value:.4f} ms"
+
+
 def html_report(report: dict) -> str:
     latency = report["latency"]
     jitter = report["jitter"]
@@ -229,10 +239,10 @@ def html_report(report: dict) -> str:
 <h2>{verdict}: P99 &lt; 5 ms</h2>
 <table border='1' cellpadding='6'>
 <tr><td>Samples</td><td>{latency['samples']}</td></tr>
-<tr><td>P50</td><td>{latency['p50_ms']:.4f} ms</td></tr>
-<tr><td>P99</td><td>{latency['p99_ms']:.4f} ms</td></tr>
-<tr><td>P99.9</td><td>{latency['p999_ms']:.4f} ms</td></tr>
-<tr><td>P99 abs jitter</td><td>{jitter['p99_abs_jitter_ms']:.4f} ms</td></tr>
+<tr><td>P50</td><td>{format_ms(latency['p50_ms'])}</td></tr>
+<tr><td>P99</td><td>{format_ms(latency['p99_ms'])}</td></tr>
+<tr><td>P99.9</td><td>{format_ms(latency['p999_ms'])}</td></tr>
+<tr><td>P99 abs jitter</td><td>{format_ms(jitter['p99_abs_jitter_ms'])}</td></tr>
 <tr><td>Throughput</td><td>{throughput['fps']:.2f} frames/s</td></tr>
 </table></body></html>"""
 
@@ -266,15 +276,17 @@ def main() -> None:
             "fps": float(load_phase["fps"]),
             "hop_samples": int(args.hop_samples),
         },
-        "sub_5ms_p99_pass": bool(latency.samples > 0 and latency.p99_ms < 5.0),
+        "sub_5ms_p99_pass": bool(latency.samples > 0 and latency.p99_ms is not None
+                                  and latency.p99_ms < 5.0),
     }
+    report_json = json.dumps(report, indent=2, allow_nan=False)
     json_path = Path(args.json)
     html_path = Path(args.html)
     json_path.parent.mkdir(parents=True, exist_ok=True)
     html_path.parent.mkdir(parents=True, exist_ok=True)
-    json_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    json_path.write_text(report_json, encoding="utf-8")
     html_path.write_text(html_report(report), encoding="utf-8")
-    print(json.dumps(report, indent=2))
+    print(report_json)
 
 
 if __name__ == "__main__":
