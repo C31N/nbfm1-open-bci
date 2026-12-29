@@ -244,6 +244,24 @@ def parse_slot(slot:bytes)->ParsedPacket:
         short_frame=np.frombuffer(slot,dtype="<u4",count=64,offset=off).reshape(32,2).copy()
     return ParsedPacket(sequence,timestamp_ns,flags,status,eeg,meg,long_frame,short_frame)
 
+def _lossless_wire_samples(values:np.ndarray,wire_dtype:str,shape:tuple[int,...])->np.ndarray:
+    """Reject sample corruption before constructing a CRC-valid wire packet."""
+    a=np.asarray(values).reshape(shape)
+    target=np.dtype(wire_dtype)
+    # The normal typed producer is already exactly representable.
+    if a.dtype==target:
+        return a
+    if a.dtype.kind not in "biuf":
+        raise ValueError("unsupported numeric sample dtype")
+    if a.dtype.kind=="f" and (not np.all(np.isfinite(a)) or not np.all(a==np.trunc(a))):
+        raise ValueError("packet samples must be finite integers")
+    # Python scalar bounds avoid mixed signed/unsigned NumPy promotion and
+    # keep the exact integer comparison even for uint64 input.
+    limits=np.iinfo(target)
+    if a.min().item()<limits.min or a.max().item()>limits.max:
+        raise ValueError("packet samples exceed fixed-width wire range")
+    return a.astype(target,copy=False)
+
 def build_packet(sequence:int,timestamp_ns:int,eeg:np.ndarray,meg:np.ndarray,
                  fnirs_long:Optional[np.ndarray]=None,fnirs_short:Optional[np.ndarray]=None,
                  fnirs_sample_index:int=0)->bytes:
@@ -255,13 +273,17 @@ def build_packet(sequence:int,timestamp_ns:int,eeg:np.ndarray,meg:np.ndarray,
     packet_bytes=BCI_FULL_PACKET_BYTES if has_fnirs else BCI_FAST_PACKET_BYTES
     flags=BCI_FLAG_EEG_PRESENT|BCI_FLAG_MEG_PRESENT|BCI_FLAG_TIMESTAMP_VALID|BCI_FLAG_CALIBRATED
     if has_fnirs: flags|=BCI_FLAG_FNIRS_PRESENT
+    # Validate all supplied arrays before allocating the output wire slot.
+    eeg_wire=_lossless_wire_samples(eeg,"<i4",(128,))
+    meg_wire=_lossless_wire_samples(meg,"<i4",(128,))
+    if has_fnirs:
+        la=_lossless_wire_samples(fnirs_long,"<u4",(128,2))
+        sa=_lossless_wire_samples(fnirs_short,"<u4",(32,2))
     slot=bytearray(BCI_DMA_SLOT_BYTES)
-    slot[128:640]=np.asarray(eeg,dtype="<i4").reshape(128).tobytes()
-    slot[640:1152]=np.asarray(meg,dtype="<i4").reshape(128).tobytes()
+    slot[128:640]=eeg_wire.tobytes()
+    slot[640:1152]=meg_wire.tobytes()
     lcount=scount=wcount=0
     if has_fnirs:
-        la=np.asarray(fnirs_long,dtype="<u4").reshape(128,2)
-        sa=np.asarray(fnirs_short,dtype="<u4").reshape(32,2)
         FNIRS_HEADER_STRUCT.pack_into(slot,1152,timestamp_ns,fnirs_sample_index,128,32,2,
                                       BCI_FNIRS_U32_INTENSITY_LE,0,0)
         off=1152+FNIRS_HEADER_STRUCT.size
