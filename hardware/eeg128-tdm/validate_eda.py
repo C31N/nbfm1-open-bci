@@ -201,27 +201,43 @@ def validate_kicad_sources() -> dict[str, int]:
     return metrics
 
 
+RELEASE_BOOL_GATES = (
+    "schematic_complete",
+    "routing_completed",
+    "copper_zones_completed",
+    "ground_strategy_resolved",
+    "footprints_verified",
+    "erc_passed",
+    "drc_passed",
+    "schematic_parity_passed",
+    "bom_cpl_crosscheck_passed",
+    "gerber_visual_review_passed",
+    "isolated_bench_bringup_passed",
+    "noise_settling_validation_passed",
+)
+
+RELEASE_AUTHORIZATION_FLAGS = ("fabrication_release", "human_connected_use_authorized")
+
+
+def validate_release_status(status: object) -> dict[str, object]:
+    if not isinstance(status, dict):
+        fail("release status must be a JSON object")
+    invalid = [
+        key for key in (*RELEASE_AUTHORIZATION_FLAGS, *RELEASE_BOOL_GATES)
+        if type(status.get(key)) is not bool
+    ]
+    if invalid:
+        fail("release status requires literal JSON booleans: " + ", ".join(sorted(invalid)))
+    return status
+
+
 def release_gate_failures(
     status: dict[str, object],
     metrics: dict[str, int],
 ) -> list[str]:
     failures: list[str] = []
 
-    bool_gates = (
-        "schematic_complete",
-        "routing_completed",
-        "copper_zones_completed",
-        "ground_strategy_resolved",
-        "footprints_verified",
-        "erc_passed",
-        "drc_passed",
-        "schematic_parity_passed",
-        "bom_cpl_crosscheck_passed",
-        "gerber_visual_review_passed",
-        "isolated_bench_bringup_passed",
-        "noise_settling_validation_passed",
-    )
-    failures.extend(key for key in bool_gates if not bool(status.get(key)))
+    failures.extend(key for key in RELEASE_BOOL_GATES if status.get(key) is not True)
 
     if metrics["schematic_instantiated_symbols"] < 30:
         failures.append("schematic_has_too_few_instantiated_symbols")
@@ -289,15 +305,14 @@ def main() -> int:
     args = parser.parse_args()
 
     validate_required_files()
+    status = validate_release_status(json.loads(
+        (ROOT / "RELEASE_STATUS.json").read_text(encoding="utf-8")
+    ))
     validate_bom_cpl()
     validate_netlist()
     metrics = validate_kicad_sources()
 
-    status: dict[str, object] = json.loads(
-        (ROOT / "RELEASE_STATUS.json").read_text(encoding="utf-8")
-    )
-
-    if bool(status.get("fabrication_release")) or args.fabrication_ready:
+    if status["fabrication_release"] is True or args.fabrication_ready:
         failures = release_gate_failures(status, metrics)
         if failures:
             fail("fabrication release blocked: " + ", ".join(sorted(set(failures))))
@@ -315,10 +330,8 @@ def main() -> int:
             {
                 "source_validation": "PASS",
                 "revision": status["revision"],
-                "fabrication_release": bool(status["fabrication_release"]),
-                "human_connected_use_authorized": bool(
-                    status["human_connected_use_authorized"]
-                ),
+                "fabrication_release": status["fabrication_release"] is True,
+                "human_connected_use_authorized": status["human_connected_use_authorized"] is True,
                 "metrics": metrics,
                 "release_gate_failures": release_gate_failures(status, metrics),
             },
