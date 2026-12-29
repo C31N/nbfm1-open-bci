@@ -48,13 +48,17 @@ class TelemetryWriter(_MappedTelemetry):
         magic,seq=PREFIX_STRUCT.unpack_from(self.mm,0)
         if magic!=MAGIC:raise RuntimeError("telemetry magic changed")
         if seq & 1:seq+=1
-        struct.pack_into("<Q",self.mm,8,seq+1)
         motor=np.asarray(item.motor,dtype=np.float32).reshape(4)
         std=np.asarray(item.motor_std,dtype=np.float32).reshape(4)
-        BODY_STRUCT.pack_into(self.mm,PREFIX_STRUCT.size,int(item.timestamp_ns),
+        # Prepack the complete body and validate the final sequence before
+        # publishing an odd marker. A rejected input leaves the last snapshot.
+        body=BODY_STRUCT.pack(int(item.timestamp_ns),
             float(item.latency_ms),float(item.p99_ms),float(item.intent_probability),
             STATE_TO_CODE[item.state],*[float(x) for x in motor],*[float(x) for x in std],
             int(item.frame_sequence),int(item.trigger_count))
+        struct.pack("<Q",seq+2)
+        struct.pack_into("<Q",self.mm,8,seq+1)
+        self.mm[PREFIX_STRUCT.size:PREFIX_STRUCT.size+BODY_STRUCT.size]=body
         struct.pack_into("<Q",self.mm,8,seq+2)
 
 class TelemetryReader(_MappedTelemetry):
