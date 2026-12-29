@@ -261,6 +261,19 @@ def main() -> None:
     p.add_argument("--html", default="/opt/bci-stack/reports/latency-audit.html")
     args = p.parse_args()
 
+    json_path = Path(args.json)
+    html_path = Path(args.html)
+    # Reject aliases before either phase can run. This checks the current
+    # filesystem, not concurrent changes to the output paths during an audit.
+    same_destination = json_path.resolve() == html_path.resolve()
+    if not same_destination:
+        try:
+            same_destination = json_path.samefile(html_path)
+        except FileNotFoundError:
+            pass
+    if same_destination:
+        p.error("--json and --html require distinct output files")
+
     root = Path(args.root)
     if not (root / "models/nbfm1.onnx").exists():
         raise SystemExit("NBFM ONNX model missing; run deploy_bci_stack.sh first")
@@ -284,8 +297,6 @@ def main() -> None:
                                   and latency.p99_ms < 5.0),
     }
     report_json = json.dumps(report, indent=2, allow_nan=False)
-    json_path = Path(args.json)
-    html_path = Path(args.html)
     json_path.parent.mkdir(parents=True, exist_ok=True)
     html_path.parent.mkdir(parents=True, exist_ok=True)
     json_path.write_text(report_json, encoding="utf-8")
