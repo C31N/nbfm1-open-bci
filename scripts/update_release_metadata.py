@@ -28,7 +28,9 @@ def replace_yaml_scalar(text: str, key: str, value: str) -> str:
 
 def hardware_release_label() -> str:
     status: dict[str, object] = json.loads(HARDWARE_STATUS.read_text(encoding="utf-8"))
-    if bool(status.get("fabrication_release")):
+    if not isinstance(status, dict) or type(status.get("fabrication_release")) is not bool:
+        raise ValueError("fabrication_release must be a JSON boolean")
+    if status["fabrication_release"] is True:
         return f"{status.get('revision', 'unknown')} FABRICATION RELEASED"
     return f"{status.get('revision', 'unknown')} NOT RELEASED FOR FABRICATION"
 
@@ -107,7 +109,10 @@ def main() -> int:
     parser.add_argument("--doi", default="")
     args = parser.parse_args()
 
-    status = hardware_release_label()
+    try:
+        status = hardware_release_label()
+    except ValueError as exc:
+        parser.error(str(exc))
     set_citation(args.version, args.date, args.repository, args.doi.strip())
     set_notice(args.version, args.date, args.repository, args.doi.strip(), status)
     print(
