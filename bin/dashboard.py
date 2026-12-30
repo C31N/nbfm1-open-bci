@@ -28,9 +28,28 @@ def validate_display_values(item: Telemetry) -> None:
         raise TelemetryValuesInvalid("Telemetry contains negative uncertainty")
 
 
+# The runtime publishes a Unix wall-clock timestamp with each frame.
+# This is only a display freshness hint, not a device or control watchdog.
+SNAPSHOT_FRESHNESS_NS = 5_000_000_000
+
+
+def snapshot_age(item: Telemetry) -> tuple[str, float | None]:
+    stamp = int(item.timestamp_ns)
+    if stamp <= 0:
+        return "timestamp_unknown", None
+    age = time.time_ns() - stamp
+    if age < 0:
+        return "clock_invalid", None
+    status = "fresh" if age <= SNAPSHOT_FRESHNESS_NS else "stale"
+    return status, age / 1e6
+
+
 def as_dict(item: Telemetry) -> dict[str, Any]:
     validate_display_values(item)
+    status, age_ms = snapshot_age(item)
     return {
+        "snapshot_status": status,
+        "snapshot_age_ms": age_ms,
         "timestamp_ns": int(item.timestamp_ns),
         "latency_ms": float(item.latency_ms),
         "p99_ms": float(item.p99_ms),
@@ -60,7 +79,7 @@ def terminal(path: str) -> None:
     reader = TelemetryReader(path)
 
     def render() -> Table:
-        table = Table(title="NBFM-1 BCI Live Telemetry")
+        table = Table(title="NBFM-1 BCI Telemetry")
         table.add_column("Metric")
         table.add_column("Value")
         try:
@@ -80,6 +99,13 @@ def terminal(path: str) -> None:
         table.add_row("Latency", f"{item.latency_ms:.3f} ms")
         table.add_row("P99", f"{item.p99_ms:.3f} ms")
         table.add_row("Motor", f"{item.motor.tolist()}")
+        status, age_ms = snapshot_age(item)
+        label = status.upper().replace("_", " ")
+        if status != "fresh":
+            table.title = f"NBFM-1 BCI Telemetry — {label} SNAPSHOT"
+        if age_ms is not None:
+            label += f" ({age_ms:.0f} ms old)"
+        table.add_row("Snapshot", label)
         return table
 
     with Live(render(), refresh_per_second=10) as live:
