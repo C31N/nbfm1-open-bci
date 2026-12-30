@@ -44,7 +44,11 @@ class ManifestCoverage(unittest.TestCase):
             gen = run(root, "bash", "scripts/generate_release_manifest.sh")
             self.assertEqual(gen.returncode, 0, gen.stderr)
             # The genuine generator must produce a valid checksum file.
-            self.assertEqual(run(root, "sha256sum", "--check", "--strict", OUT).returncode, 0)
+            generated = run(root, "sha256sum", "--check", "--strict", OUT)
+            self.assertEqual(generated.returncode, 0,
+                             f"{name!r}: {run(root, 'sha256sum', '--version').stdout!r}; "
+                             f"manifest={manifest.read_bytes()!r}; "
+                             f"stderr={generated.stderr!r}; stdout={generated.stdout!r}")
             if mutation in ("binary", "prefix"):
                 # Generate real GNU checksum record for the same tracked path.
                 line = run(root, "sha256sum", *(("-b",) if mutation == "binary" else ()),
