@@ -242,6 +242,7 @@ def html_report(report: dict) -> str:
 <html><head><meta charset='utf-8'><title>BCI Latency Audit</title></head>
 <body><h1>BCI End-to-End Latency Audit</h1>
 <h2>{verdict}: P99 &lt; 5 ms</h2>
+<p>Generation ID: {report["generated_at_ns"]}</p>
 <table border='1' cellpadding='6'>
 <tr><td>Samples</td><td>{latency['samples']}</td></tr>
 <tr><td>P50</td><td>{format_ms(latency['p50_ms'])}</td></tr>
@@ -305,10 +306,16 @@ def main() -> None:
                                   and latency.p99_ms < 5.0),
     }
     report_json = json.dumps(report, indent=2, allow_nan=False)
+    # Render both before touching either output. Publish the canonical JSON
+    # last; independent file writes are not an atomic report-pair transaction.
+    report_html = html_report(report)
     json_path.parent.mkdir(parents=True, exist_ok=True)
     html_path.parent.mkdir(parents=True, exist_ok=True)
-    json_path.write_text(report_json, encoding="utf-8")
-    html_path.write_text(html_report(report), encoding="utf-8")
+    try:
+        html_path.write_text(report_html, encoding="utf-8")
+        json_path.write_text(report_json, encoding="utf-8")
+    except OSError as exc:
+        raise RuntimeError("Audit report pair may be incomplete; compare generation IDs") from exc
     print(report_json)
 
 
