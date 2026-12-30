@@ -10,7 +10,7 @@ import sys
 
 DEBT_MARKERS = ("TO" + "DO", "FIX" + "ME", "T" + "BD", "PLACE" + "HOLDER", "NotImplemented" + "Error")
 FORBIDDEN = re.compile(
-    r"\\b(" + "|".join(re.escape(marker) for marker in DEBT_MARKERS) + r")\\b",
+    r"\b(" + "|".join(re.escape(marker) for marker in DEBT_MARKERS) + r")\b",
     re.IGNORECASE,
 )
 TEXT_SUFFIXES = {
