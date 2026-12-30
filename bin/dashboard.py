@@ -6,7 +6,7 @@ import math
 import time
 from typing import Any
 
-from telemetry_ipc import Telemetry, TelemetryNotReady, TelemetryReader
+from telemetry_ipc import Telemetry, TelemetryNotReady, TelemetryReader, TelemetrySnapshotUnstable
 
 
 class TelemetryValuesInvalid(ValueError):
@@ -60,6 +60,9 @@ def terminal(path: str) -> None:
         except TelemetryNotReady:
             table.add_row("State", "Waiting for first telemetry frame")
             return table
+        except TelemetrySnapshotUnstable:
+            table.add_row("State", "Telemetry temporarily unavailable: unstable snapshot")
+            return table
         except TelemetryValuesInvalid:
             table.add_row("State", "Telemetry unavailable: invalid measurements")
             return table
@@ -94,6 +97,8 @@ def web(path: str, host: str, port: int) -> None:
             return as_dict(reader.read())
         except TelemetryNotReady as exc:
             raise HTTPException(status_code=503, detail="Telemetry not yet published") from exc
+        except TelemetrySnapshotUnstable as exc:
+            raise HTTPException(status_code=503, detail="Telemetry temporarily unavailable: unstable snapshot") from exc
         except TelemetryValuesInvalid as exc:
             raise HTTPException(status_code=503, detail="Telemetry contains invalid measurements") from exc
 

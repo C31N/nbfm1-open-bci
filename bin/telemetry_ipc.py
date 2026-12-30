@@ -64,6 +64,9 @@ class TelemetryWriter(_MappedTelemetry):
 class TelemetryNotReady(RuntimeError):
     """The valid telemetry page has not published its first frame."""
 
+class TelemetrySnapshotUnstable(RuntimeError):
+    """A stable snapshot could not be obtained within the retry budget."""
+
 class TelemetryReader(_MappedTelemetry):
     def __init__(self,path:str)->None:super().__init__(path,False)
     def read(self,retries:int=100)->Telemetry:
@@ -85,4 +88,4 @@ class TelemetryReader(_MappedTelemetry):
                 return Telemetry(ts,lat,p99,p,CODE_TO_STATE.get(state,"UNKNOWN"),
                     np.array(rest[:4],dtype=np.float32),np.array(rest[4:8],dtype=np.float32),
                     int(rest[8]),int(rest[9]))
-        raise RuntimeError("unstable telemetry snapshot")
+        raise TelemetrySnapshotUnstable("unstable telemetry snapshot")
