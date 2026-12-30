@@ -208,7 +208,8 @@ class TelemetryFirstFrameContract(unittest.TestCase):
                 self.assertEqual(renders[0],[("State","Waiting for first telemetry frame")])
                 self.assertEqual(renders[1],[("State","LOCKED"),("P(intent)","0.000"),
                                              ("Latency","1.250 ms"),("P99","2.500 ms"),
-                                             ("Motor","[0.0, 0.0, 0.0, 0.0]")])
+                                             ("Motor","[0.0, 0.0, 0.0, 0.0]"),
+                                             ("Snapshot","TIMESTAMP UNKNOWN")])
             finally:writer.close()
 
     def test_web_handler_waiting_503_then_normal_dict_no_listener(self) -> None:
@@ -232,6 +233,8 @@ class TelemetryFirstFrameContract(unittest.TestCase):
                     dashboard.web(str(p),"fixture-no-listener",0)
                 self.assertEqual(captured[0],(503,"Telemetry not yet published"))
                 self.assertEqual(captured[1],dashboard.as_dict(fixture()))
+                self.assertEqual(captured[1]["snapshot_status"],"timestamp_unknown")
+                self.assertIsNone(captured[1]["snapshot_age_ms"])
             finally:
                 for reader in readers:reader.close()
                 writer.close()
