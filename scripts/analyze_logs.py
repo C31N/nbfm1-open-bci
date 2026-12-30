@@ -125,6 +125,60 @@ UUID = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
 SAFE_TOKEN = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
 
 
+def bounded_routing_json(summary: dict[str, object]) -> str:
+    """Bound reports structurally; never cut a serialized JSON document."""
+    def encode(compact: bool = False) -> str:
+        separators = (",", ":") if compact else None
+        return redact(json.dumps(summary, ensure_ascii=False, sort_keys=True,
+                                 separators=separators))
+
+    text = encode()
+    if len(text) <= MAX_SNIPPET:
+        return text
+    # Prefer whitespace compression before dropping any evidence.
+    text = encode(compact=True)
+    if len(text) <= MAX_SNIPPET:
+        return text
+
+    omitted = {"uuid_candidates": 0, "inflated_micro_hops": 0,
+               "separation_attempts": 0}
+    summary["truncated"] = True
+    summary["omitted"] = omitted
+
+    def limit_rows(rows: list[object], limit: int, key: str) -> None:
+        omitted[key] += max(0, len(rows) - limit)
+        del rows[limit:]
+
+    # Retain every report's status, native counts, gate flags and pairwise
+    # aggregate metrics. Trim bulky candidate lists evenly across reports.
+    for cap in (6, 3, 1, 0):
+        for result in summary["results"]:
+            frontier = result["blocked_search_frontier"]
+            limit_rows(frontier["native_UUID_candidates"], cap, "uuid_candidates")
+            limit_rows(result["blocked_victim_uuids"], cap, "uuid_candidates")
+            for pair in result["pairwise"]:
+                limit_rows(pair["near_first"], cap, "uuid_candidates")
+                limit_rows(pair["near_second"], cap, "uuid_candidates")
+            hops = result["inflated_micro_hops"]
+            keys = sorted(hops)
+            omitted["inflated_micro_hops"] += max(0, len(keys) - cap)
+            for key in keys[cap:]:
+                del hops[key]
+        text = encode(compact=True)
+        if len(text) <= MAX_SNIPPET:
+            return text
+
+    # Last, remove optional detailed topology attempts, not whole reports or
+    # pairwise aggregates. If even the bounded core cannot fit, fail closed.
+    for cap in (3, 1, 0):
+        for result in summary["results"]:
+            limit_rows(result["separation_attempts"], cap, "separation_attempts")
+        text = encode(compact=True)
+        if len(text) <= MAX_SNIPPET:
+            return text
+    raise RuntimeError("Bounded native routing report core exceeds diagnostic budget")
+
+
 def routing_summary_from_dir(root: Path) -> str:
     """Allowlist only geometric/numeric diagnostics: no arbitrary artifact text."""
     files = sorted(p for p in root.rglob("elastic-*.json")
@@ -263,7 +317,7 @@ def routing_summary_from_dir(root: Path) -> str:
             "accepted": False, "fabrication_release": False,
         }
         out["results"].append(result)
-    return redact(json.dumps(out, ensure_ascii=False, sort_keys=True))[:MAX_SNIPPET]
+    return bounded_routing_json(out)
 
 
 def fetch_routing_artifacts(repo: str, run_id: int) -> str:
@@ -373,7 +427,7 @@ def main() -> int:
         return 0
     if args.dry_run:
         print("Dry run: redacted excerpt only, no Gemini request.")
-        print(snippet[:2000])
+        print(snippet if args.routing_artifacts else snippet[:2000])
         return 0
 
     api_key = os.getenv("GEMINI_API_KEY", "")

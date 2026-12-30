@@ -422,5 +422,112 @@ class LocalLogTailTests(unittest.TestCase):
                 self.assertEqual(analyze_logs.read_local_log_tail(log), "")
 
 
+class BoundedRoutingSummaryTests(unittest.TestCase):
+    def write_reports(self, folder: Path, large: bool = True) -> None:
+        """Invented report metrics, no actual board geometry or API."""
+        for order in (0, 2, 5):
+            token = ("long_fixture_" + "x" * 75) if large else "fixture"
+            count = 12 if large else 1
+            rows = [
+                {"uuid": f"00000000-0000-4000-8000-{i + order * 100:012d}",
+                 "net": f"{token}_{i}", "kind": token, "footprint": token,
+                 "pad": token, "centreline_to_copper_mm": 0.125}
+                for i in range(count)
+            ]
+            data = {"child_diagnostic": {
+                "status": "synthetic_blocked",
+                "native_candidate_DRC": {"violations": order, "warnings": 0,
+                                         "unconnected": 10 + order},
+                "rubber_band_diagnostic": {
+                    "blocked_target": f"fixture_order_{order}",
+                    "failed_topology_frontier": {"status": "synthetic_frontier",
+                        "nearest_fixed_copper_UUID_candidates": rows},
+                    "fixed_copper_cutset_analysis": {"status": "synthetic_candidates",
+                        "pairwise": [{"nets": [token, token],
+                                      "fixed_copper_uuid_candidates": rows,
+                                      "other_net_fixed_copper_uuid_candidates": rows}
+                                     for _ in range(3)]},
+                    "topology_separation_attempts": [
+                        {"priority": [token] * 3, "blocked_target": token,
+                         "reached_nets": [token] * 3} for _ in range(6)
+                    ] if large else [],
+                    "inflated_micro_hops": {
+                        f"{token}_{i}": 1 for i in range(150 if large else 1)
+                    }
+                }
+            }}
+            (folder / f"elastic-{order}.json").write_text(
+                json.dumps(data), encoding="utf-8")
+
+    def assert_summary(self, text: str, truncated: bool) -> None:
+        self.assertLessEqual(len(text), analyze_logs.MAX_SNIPPET)
+        summary = json.loads(text)
+        self.assertTrue(summary["no_release"])
+        self.assertEqual([row["order"] for row in summary["results"]],
+                         ["elastic-0", "elastic-2", "elastic-5"])
+        for index, row in zip((0, 2, 5), summary["results"]):
+            self.assertEqual(row["native_candidate_DRC"]["unconnected"], 10 + index)
+            self.assertIs(row["accepted"], False)
+            self.assertIs(row["fabrication_release"], False)
+            self.assertEqual(row["status"], "synthetic_blocked")
+        if truncated:
+            self.assertTrue(summary["truncated"])
+            self.assertGreater(sum(summary["omitted"].values()), 0)
+        else:
+            self.assertNotIn("truncated", summary)
+            self.assertEqual(len(summary["results"][0]["pairwise"]), 3)
+            self.assertEqual(len(summary["results"][0]["pairwise"][0]["near_first"]), 1)
+
+    def test_large_summary_is_valid_bounded_json(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            self.write_reports(Path(folder))
+            bounded = analyze_logs.routing_summary_from_dir(Path(folder))
+            self.assert_summary(bounded, True)
+            self.assertEqual(bounded, analyze_logs.routing_summary_from_dir(Path(folder)))
+            with mock.patch.object(analyze_logs, "MAX_SNIPPET", 1_000_000):
+                complete = json.loads(analyze_logs.routing_summary_from_dir(Path(folder)))
+            limited = json.loads(bounded)
+
+        def totals(report: dict[str, object]) -> dict[str, int]:
+            return {
+                "uuid_candidates": sum(
+                    len(row["blocked_search_frontier"]["native_UUID_candidates"])
+                    + len(row["blocked_victim_uuids"])
+                    + sum(len(pair["near_first"]) + len(pair["near_second"])
+                          for pair in row["pairwise"])
+                    for row in report["results"]),
+                "inflated_micro_hops": sum(len(row["inflated_micro_hops"])
+                                           for row in report["results"]),
+                "separation_attempts": sum(len(row["separation_attempts"])
+                                           for row in report["results"])
+            }
+
+        before, after = totals(complete), totals(limited)
+        self.assertEqual(limited["omitted"], {key: before[key] - after[key] for key in before})
+        self.assertEqual([len(row["pairwise"]) for row in limited["results"]], [3, 3, 3])
+
+    def test_small_summary_retains_all_data(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            self.write_reports(Path(folder), large=False)
+            self.assert_summary(analyze_logs.routing_summary_from_dir(Path(folder)), False)
+
+    def test_actual_routing_dry_run_outputs_full_json(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            self.write_reports(Path(folder))
+            argv = ["analyze_logs.py", "--repo", "C31N/nbfm1-open-bci",
+                    "--run-id", "123", "--routing-artifacts", "--dry-run"]
+            output = io.StringIO()
+            with mock.patch.object(sys, "argv", argv):
+                with mock.patch.object(analyze_logs, "fetch_routing_artifacts",
+                    side_effect=lambda *args: analyze_logs.routing_summary_from_dir(Path(folder))):
+                    with mock.patch.object(analyze_logs, "ask_gemini") as model:
+                        with contextlib.redirect_stdout(output):
+                            code = analyze_logs.main()
+            self.assertEqual(code, 0)
+            model.assert_not_called()
+            self.assertIn("no Gemini request", output.getvalue())
+            self.assert_summary(output.getvalue().split("\n", 1)[1].strip(), True)
+
+
 if __name__ == "__main__":
     unittest.main()
