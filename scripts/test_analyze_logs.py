@@ -378,6 +378,40 @@ class LocalLogTailTests(unittest.TestCase):
         self.assertIn("no Gemini request", result.stdout)
         return result.stdout
 
+    def test_cli_keeps_interactive_terminal_encoding(self) -> None:
+        interactive = mock.Mock()
+        interactive.isatty.return_value = True
+        redirected = mock.Mock()
+        redirected.isatty.return_value = False
+        with mock.patch.object(sys, "stdout", interactive), mock.patch.object(
+            sys, "stderr", redirected
+        ):
+            analyze_logs._configure_cli_streams()
+        interactive.reconfigure.assert_not_called()
+        redirected.reconfigure.assert_called_once_with(
+            encoding="utf-8", errors="backslashreplace"
+        )
+
+    def test_cli_redirected_output_is_utf8_under_legacy_encodings(self) -> None:
+        # A redirected pipe is a portable machine-readable diagnostic stream.
+        # Deliberately simulate a legacy Windows pipe and an ASCII locale.
+        line = "error: Störung – 状態 🛠"
+        for encoding in ("cp1252", "ascii", "utf-8"):
+            with self.subTest(encoding=encoding), tempfile.TemporaryDirectory() as folder:
+                log = Path(folder) / "synthetic.log"
+                log.write_bytes((line + "\n").encode("utf-8"))
+                env = dict(os.environ, PYTHONIOENCODING=encoding, PYTHONUTF8="0")
+                result = subprocess.run(
+                    [sys.executable, str(Path(analyze_logs.__file__).resolve()),
+                     "--repo", "C31N/nbfm1-open-bci", "--log-file", str(log),
+                     "--dry-run"], capture_output=True, env=env, check=False,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                output = result.stdout.decode("utf-8")
+                self.assertIn("no Gemini request", output)
+                self.assertIn(line, output)
+
     def test_large_local_log_retains_recent_failure(self) -> None:
         filler = (b"x" * 299 + b"\n") * 6000
         data = (b"error: obsolete failure\n" + filler

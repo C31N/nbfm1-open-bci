@@ -484,5 +484,15 @@ def main() -> int:
     return 0
 
 
+def _configure_cli_streams() -> None:
+    """Redirected diagnostics are UTF-8; keep interactive terminal settings."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and not stream.isatty():
+            reconfigure = getattr(stream, "reconfigure", None)
+            if reconfigure is not None:
+                reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 if __name__ == "__main__":
+    _configure_cli_streams()
     sys.exit(main())
