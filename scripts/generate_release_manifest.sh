@@ -14,7 +14,8 @@ git ls-files -z \
       case "$file" in
         "$OUT") continue ;;
       esac
-      sha256sum -- "$file"
+      # Hash bytes explicitly; keep the same canonical manifest across platforms.
+      sha256sum --binary -- "$file" | sed 's/^\([0-9a-f]\{64\}\) \*/\1  /'
     done \
   | LC_ALL=C sort -k2 > "$TMP"
 

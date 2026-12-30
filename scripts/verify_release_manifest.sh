@@ -11,17 +11,20 @@ OUT="PUBLICATION_SHA256SUMS"
   exit 1
 }
 
-sha256sum --check --strict "$OUT"
-
 expected="$(mktemp)"
 actual="$(mktemp)"
-trap 'rm -f "$expected" "$actual"' EXIT
+binary_manifest="$(mktemp)"
+trap 'rm -f "$expected" "$actual" "$binary_manifest"' EXIT
+
+# Check raw bytes regardless of the native sha256sum text-mode default.
+sed 's/^\([0-9a-f]\{64\}\) [ *]/\1 */' "$OUT" > "$binary_manifest"
+sha256sum --check --strict "$binary_manifest"
 
 git ls-files \
   | grep -vxF "$OUT" \
   | LC_ALL=C sort > "$expected"
 
-awk '{sub(/^\\*/, "", $2); print $2}' "$OUT" \
+cut -c67- "$OUT" \
   | sed 's#^\\./##' \
   | LC_ALL=C sort > "$actual"
 
