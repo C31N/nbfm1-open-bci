@@ -17,6 +17,15 @@ def validate_display_values(item: Telemetry) -> None:
     values = (item.latency_ms, item.p99_ms, item.intent_probability, *item.motor, *item.motor_std)
     if not all(math.isfinite(value) for value in values):
         raise TelemetryValuesInvalid("Telemetry contains non-finite measurements")
+    # Finite values can still be physically meaningless: never display a
+    # negative duration/dispersion or a probability outside its domain.
+    # Signed motor components remain valid; no actuator path is involved.
+    if item.latency_ms < 0 or item.p99_ms < 0:
+        raise TelemetryValuesInvalid("Telemetry contains out-of-range latency")
+    if not 0 <= item.intent_probability <= 1:
+        raise TelemetryValuesInvalid("Telemetry contains out-of-range intent probability")
+    if any(value < 0 for value in item.motor_std):
+        raise TelemetryValuesInvalid("Telemetry contains negative uncertainty")
 
 
 def as_dict(item: Telemetry) -> dict[str, Any]:
