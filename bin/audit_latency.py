@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict, dataclass
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -260,6 +261,13 @@ def main() -> None:
     p.add_argument("--json", default="/opt/bci-stack/reports/latency-audit.json")
     p.add_argument("--html", default="/opt/bci-stack/reports/latency-audit.html")
     args = p.parse_args()
+
+    for name in ("latency_seconds", "throughput_seconds"):
+        value = getattr(args, name)
+        if not math.isfinite(value) or value <= 0:
+            p.error(f"--{name.replace('_', '-')} must be finite and positive")
+    if args.hop_samples <= 0:
+        p.error("--hop-samples must be positive")
 
     json_path = Path(args.json)
     html_path = Path(args.html)
