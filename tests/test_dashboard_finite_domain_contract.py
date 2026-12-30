@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Synthetic display-only telemetry range tests; no devices or listeners."""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
 from dataclasses import replace
+from typing import Any
 from pathlib import Path
 import importlib.util
 import sys
@@ -22,7 +26,7 @@ def sample() -> t.Telemetry:
                        np.zeros(4, dtype=np.float32), 0, 0)
 
 
-def invalid_frames():
+def invalid_frames() -> Iterator[tuple[str, t.Telemetry]]:
     value = sample()
     yield "latency", replace(value, latency_ms=-0.125)
     yield "p99", replace(value, p99_ms=-1.0)
@@ -35,18 +39,18 @@ def invalid_frames():
 
 
 class FakeTable:
-    def __init__(self, title): self.rows = []
-    def add_column(self, name): pass
-    def add_row(self, key, value): self.rows.append((key, value))
+    def __init__(self, title: str) -> None: self.rows = []
+    def add_column(self, name: str) -> None: pass
+    def add_row(self, key: str, value: str) -> None: self.rows.append((key, value))
 
 
 class DisplayDomain(unittest.TestCase):
-    def test_domain_transform_rejects_each_finite_invalid_measurement(self):
+    def test_domain_transform_rejects_each_finite_invalid_measurement(self) -> None:
         for name, value in invalid_frames():
             with self.subTest(field=name), self.assertRaises(d.TelemetryValuesInvalid):
                 d.as_dict(value)
 
-    def test_valid_boundaries_and_negative_velocity(self):
+    def test_valid_boundaries_and_negative_velocity(self) -> None:
         for p in (0.0, 0.5, 1.0):
             value = replace(sample(), latency_ms=-0.0, p99_ms=1e6,
                             intent_probability=p, motor_std=np.array([0, 1, 2, 1e6], dtype=np.float32))
@@ -55,23 +59,23 @@ class DisplayDomain(unittest.TestCase):
             self.assertEqual(result["motor"]["vx"], -1)
             self.assertEqual(result["motor_std"]["grip"], 1e6)
 
-    def test_real_mmap_web_handler_without_optional_dependencies(self):
+    def test_real_mmap_web_handler_without_optional_dependencies(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "fixture")
             writer = t.TelemetryWriter(path)
             readers = []
             seen = []
             class FakeHTTPException(Exception):
-                def __init__(self, status_code, detail):
+                def __init__(self, status_code: int, detail: str) -> None:
                     self.status_code, self.detail = status_code, detail
             class FakeFastAPI:
-                def __init__(self, **kwargs): self.routes = {}
-                def get(self, route):
-                    def register(fn):
+                def __init__(self, **kwargs: object) -> None: self.routes = {}
+                def get(self, route: str) -> Callable[[Callable[[], dict[str, Any]]], Callable[[], dict[str, Any]]]:
+                    def register(fn: Callable[[], dict[str, Any]]) -> Callable[[], dict[str, Any]]:
                         self.routes[route] = fn
                         return fn
                     return register
-            def receiver(app, **kwargs):
+            def receiver(app: Any, **kwargs: object) -> None:
                 handler = app.routes["/api/telemetry"]
                 for name, bad in invalid_frames():
                     writer.write(bad)
@@ -82,7 +86,7 @@ class DisplayDomain(unittest.TestCase):
                         seen.append((name, exc.status_code, {"detail": exc.detail}))
                 writer.write(sample())
                 seen.append(("recovered", 200, handler()))
-            def factory(p):
+            def factory(p: str) -> t.TelemetryReader:
                 reader = t.TelemetryReader(p)
                 readers.append(reader)
                 return reader
@@ -105,7 +109,7 @@ class DisplayDomain(unittest.TestCase):
                 writer.close()
 
     @unittest.skipUnless(all(importlib.util.find_spec(name) for name in ("fastapi", "httpx", "uvicorn")), "optional web test dependencies unavailable")
-    def test_real_mmap_web_route_rejects_invalid_and_recovers(self):
+    def test_real_mmap_web_route_rejects_invalid_and_recovers(self) -> None:
         from fastapi.testclient import TestClient
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "fixture")
@@ -113,7 +117,7 @@ class DisplayDomain(unittest.TestCase):
             readers = []
             seen = []
 
-            def receiver(app, **kwargs):
+            def receiver(app: Any, **kwargs: object) -> None:
                 with TestClient(app) as client:
                     for name, bad in invalid_frames():
                         writer.write(bad)
@@ -123,7 +127,7 @@ class DisplayDomain(unittest.TestCase):
                     response = client.get("/api/telemetry")
                     seen.append(("recovered", response.status_code, response.json()))
 
-            def factory(p):
+            def factory(p: str) -> t.TelemetryReader:
                 reader = t.TelemetryReader(p)
                 readers.append(reader)
                 return reader
@@ -142,17 +146,17 @@ class DisplayDomain(unittest.TestCase):
                     reader.close()
                 writer.close()
 
-    def test_real_mmap_terminal_rejects_invalid_and_recovers(self):
+    def test_real_mmap_terminal_rejects_invalid_and_recovers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "fixture")
             writer = t.TelemetryWriter(path)
             frames = [value for _, value in invalid_frames()] + [sample()]
             rows = []
             class FakeLive:
-                def __init__(self, table, refresh_per_second): rows.append(table.rows)
-                def __enter__(self): return self
-                def __exit__(self, *args): pass
-                def update(self, table):
+                def __init__(self, table: FakeTable, refresh_per_second: int) -> None: rows.append(table.rows)
+                def __enter__(self) -> FakeLive: return self
+                def __exit__(self, *args: object) -> None: pass
+                def update(self, table: FakeTable) -> None:
                     rows.append(table.rows)
                     if not frames: raise KeyboardInterrupt
                     writer.write(frames.pop(0))
