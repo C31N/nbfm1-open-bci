@@ -2,13 +2,25 @@
 from __future__ import annotations
 
 import argparse
+import math
 import time
 from typing import Any
 
 from telemetry_ipc import Telemetry, TelemetryNotReady, TelemetryReader
 
 
+class TelemetryValuesInvalid(ValueError):
+    """The snapshot contains values that cannot be displayed reliably."""
+
+
+def validate_display_values(item: Telemetry) -> None:
+    values = (item.latency_ms, item.p99_ms, item.intent_probability, *item.motor, *item.motor_std)
+    if not all(math.isfinite(value) for value in values):
+        raise TelemetryValuesInvalid("Telemetry contains non-finite measurements")
+
+
 def as_dict(item: Telemetry) -> dict[str, Any]:
+    validate_display_values(item)
     return {
         "timestamp_ns": int(item.timestamp_ns),
         "latency_ms": float(item.latency_ms),
@@ -44,8 +56,12 @@ def terminal(path: str) -> None:
         table.add_column("Value")
         try:
             item = reader.read()
+            validate_display_values(item)
         except TelemetryNotReady:
             table.add_row("State", "Waiting for first telemetry frame")
+            return table
+        except TelemetryValuesInvalid:
+            table.add_row("State", "Telemetry unavailable: invalid measurements")
             return table
         table.add_row("State", item.state)
         table.add_row("P(intent)", f"{item.intent_probability:.3f}")
@@ -78,6 +94,8 @@ def web(path: str, host: str, port: int) -> None:
             return as_dict(reader.read())
         except TelemetryNotReady as exc:
             raise HTTPException(status_code=503, detail="Telemetry not yet published") from exc
+        except TelemetryValuesInvalid as exc:
+            raise HTTPException(status_code=503, detail="Telemetry contains invalid measurements") from exc
 
     @app.get("/")
     def root() -> dict[str, str]:
