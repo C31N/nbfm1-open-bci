@@ -2,6 +2,7 @@
 """Actual CLI preflight only. No acquisition, model, process or device access."""
 from __future__ import annotations
 
+from collections.abc import Callable
 import contextlib
 import io
 from pathlib import Path
@@ -19,7 +20,7 @@ class PhaseReached(Exception):
 
 
 class AuditParameterContract(unittest.TestCase):
-    def invoke(self, options, valid=False, latency=12.0, throughput=10.0, hop=16):
+    def invoke(self, options: list[str], valid: bool = False, latency: float = 12.0, throughput: float = 10.0, hop: int = 16) -> None:
         with tempfile.TemporaryDirectory(prefix="synthetic-audit-parameters-") as directory:
             root = Path(directory)
             (root / "models").mkdir()
@@ -49,14 +50,14 @@ class AuditParameterContract(unittest.TestCase):
             self.assertFalse(html_out.exists())
 
 
-def invalid_case(flag, value):
-    def test(self):
+def invalid_case(flag: str, value: str) -> Callable[[AuditParameterContract], None]:
+    def test(self: AuditParameterContract) -> None:
         self.invoke([f"--{flag}={value}"])
     return test
 
 
-def valid_case(options, latency=12.0, throughput=10.0, hop=16):
-    def test(self):
+def valid_case(options: list[str], latency: float = 12.0, throughput: float = 10.0, hop: int = 16) -> Callable[[AuditParameterContract], None]:
+    def test(self: AuditParameterContract) -> None:
         self.invoke(options, valid=True, latency=latency, throughput=throughput, hop=hop)
     return test
 
