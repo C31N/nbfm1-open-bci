@@ -2,6 +2,7 @@
 """GNU checksum coverage with fabricated files in disposable Git repositories."""
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -43,12 +44,22 @@ class ManifestCoverage(unittest.TestCase):
             self.assertEqual(run(root, "git", "add", "-A").returncode, 0)
             gen = run(root, "bash", "scripts/generate_release_manifest.sh")
             self.assertEqual(gen.returncode, 0, gen.stderr)
-            # The genuine generator must produce a valid checksum file.
-            generated = run(root, "sha256sum", "--check", "--strict", OUT)
-            self.assertEqual(generated.returncode, 0,
-                             f"{name!r}: {run(root, 'sha256sum', '--version').stdout!r}; "
-                             f"manifest={manifest.read_bytes()!r}; "
-                             f"stderr={generated.stderr!r}; stdout={generated.stdout!r}")
+            # Independently validate the generated record for this exact path.
+            # GNU and uutils producers agree, but uutils 0.10.0 rejects its own
+            # escaped records in --check mode. Do not rely on that check.
+            filename = os.fsencode(name)
+            escaped = any(ch in filename for ch in (b"\\", b"\n", b"\r"))
+            encoded = filename.replace(b"\\", b"\\\\").replace(b"\n", b"\\n").replace(b"\r", b"\\r")
+            expected_record = (b"\\" if escaped else b"") + hashlib.sha256(file.read_bytes()).hexdigest().encode() + b"  " + encoded
+            # Older GNU coreutils leave carriage returns literal.
+            legacy_escaped = b"\\" in filename or b"\n" in filename
+            legacy_encoded = filename.replace(b"\\", b"\\\\").replace(b"\n", b"\\n")
+            legacy_record = (b"\\" if legacy_escaped else b"") + hashlib.sha256(file.read_bytes()).hexdigest().encode() + b"  " + legacy_encoded
+            rows = manifest.read_bytes().split(b"\n")
+            self.assertTrue(expected_record in rows or legacy_record in rows, rows)
+            if b"GNU coreutils" in run(root, "sha256sum", "--version").stdout:
+                generated = run(root, "sha256sum", "--check", "--strict", OUT)
+                self.assertEqual(generated.returncode, 0, generated.stderr)
             if mutation in ("binary", "prefix"):
                 # Generate real GNU checksum record for the same tracked path.
                 line = run(root, "sha256sum", *(("-b",) if mutation == "binary" else ()),
@@ -71,6 +82,8 @@ class ManifestCoverage(unittest.TestCase):
                     raw += line
                 elif mutation == "duplicate_prefix":
                     raw += run(root, "sha256sum", "--", "./" + name).stdout
+                elif mutation == "empty":
+                    raw += b"\n"
                 elif mutation == "malformed":
                     raw += b"not a checksum row\n"
                 elif mutation == "unknown_escape":
@@ -96,7 +109,7 @@ for name in ("ordinary.md", "docs/Quick Start.md", " leading.md", "trailing.md "
 for mutation in ("binary", "prefix"):
     add_case("docs/Quick Start.md", mutation)
 for mutation in ("wrong_digest", "missing", "extra", "duplicate", "duplicate_prefix",
-                 "malformed", "unknown_escape", "outside"):
+                 "empty", "malformed", "unknown_escape", "outside"):
     add_case("ordinary.md", mutation, False)
 
 

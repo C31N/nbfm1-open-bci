@@ -12,6 +12,7 @@ OUT="PUBLICATION_SHA256SUMS"
 }
 
 python3 - "$OUT" <<'PY'
+import hashlib
 import re
 import subprocess
 import sys
@@ -21,9 +22,13 @@ manifest = Path(sys.argv[1])
 expected = subprocess.check_output(["git", "ls-files", "-z"]).split(b"\0")
 expected = [path for path in expected if path and path != b"PUBLICATION_SHA256SUMS"]
 actual = []
-for raw in manifest.read_bytes().split(b"\n"):
+digests = {}
+rows = manifest.read_bytes().split(b"\n")
+if rows and not rows[-1]:
+    rows.pop()
+for raw in rows:
     if not raw:
-        continue
+        sys.exit("Malformed empty release manifest row.")
     escaped = raw.startswith(b"\\")
     row = raw[1:] if escaped else raw
     if not re.fullmatch(rb"[0-9a-fA-F]{64} [ *].+", row, flags=re.DOTALL):
@@ -48,11 +53,23 @@ for raw in manifest.read_bytes().split(b"\n"):
     if not name or b"\0" in name:
         sys.exit("Invalid release manifest filename.")
     actual.append(name)
+    digests[name] = row[:64].lower()
 if (len(expected) != len(set(expected)) or len(actual) != len(set(actual))
         or sorted(expected) != sorted(actual)):
     sys.exit("Release manifest file set does not match tracked repository file set.")
-PY
 
-sha256sum --check --strict "$OUT"
+# Hash the exact validated paths. Some checksum implementations cannot read
+# their own escaped records (such as uutils coreutils 0.10.0).
+for name in expected:
+    digest = hashlib.sha256()
+    try:
+        with open(name, "rb") as source:
+            for block in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(block)
+    except OSError as exc:
+        sys.exit(f"Cannot read tracked release file {name!r}: {exc}")
+    if digest.hexdigest().encode("ascii") != digests[name]:
+        sys.exit(f"Checksum mismatch: {name!r}")
+PY
 
 printf 'Release manifest verified: hashes and tracked-file coverage are complete.\\n'
