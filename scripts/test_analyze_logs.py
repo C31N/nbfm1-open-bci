@@ -422,6 +422,104 @@ class LocalLogTailTests(unittest.TestCase):
                 self.assertEqual(analyze_logs.read_local_log_tail(log), "")
 
 
+class RemoteLogRedactionOrderTests(unittest.TestCase):
+    def fetch(self, raw: str, budget: int) -> str:
+        result = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=raw, stderr="")
+        with mock.patch.object(analyze_logs, "MAX_INPUT_BYTES", budget):
+            with mock.patch.object(analyze_logs.subprocess, "run",
+                                   return_value=result) as runner:
+                data = analyze_logs.fetch_failed_logs("C31N/nbfm1-open-bci", 15)
+        runner.assert_called_once()
+        self.assertEqual(runner.call_args.args[0][-1], "--log-failed")
+        return data
+
+    def test_remote_dry_run_drops_partial_credential_line(self) -> None:
+        fragment = "FABRICATED_FRAGMENT_" * 3
+        last = "\nError: recent synthetic DRC\n"
+        raw = "password=omitted-test-prefix-" + fragment + last
+        budget = len((fragment + last).encode("utf-8"))
+        result = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=raw, stderr="")
+        argv = ["analyze_logs.py", "--repo", "C31N/nbfm1-open-bci",
+                "--run-id", "15", "--dry-run"]
+        output = io.StringIO()
+        with mock.patch.object(analyze_logs, "MAX_INPUT_BYTES", budget):
+            with mock.patch.object(analyze_logs.subprocess, "run",
+                                   return_value=result):
+                with mock.patch.object(sys, "argv", argv):
+                    with mock.patch.object(analyze_logs, "ask_gemini") as model:
+                        with contextlib.redirect_stdout(output):
+                            self.assertEqual(analyze_logs.main(), 0)
+        model.assert_not_called()
+        self.assertIn("recent synthetic DRC", output.getvalue())
+        self.assertNotIn(fragment, output.getvalue())
+
+    def test_remote_uses_utf8_byte_budget_and_drops_clipped_line(self) -> None:
+        recent = "Error: recent ä\n"
+        raw = "ä" * 30 + "\n" + recent
+        result = self.fetch(raw, 25)
+        self.assertEqual(result, recent)
+        self.assertLessEqual(len(result.encode("utf-8")), 25)
+
+    def test_remote_preserves_complete_lf_crlf_and_cr_boundaries(self) -> None:
+        recent = "Error: recent ä\n"
+        budget = len(recent.encode("utf-8"))
+        for newline in ("\n", "\r\n", "\r"):
+            with self.subTest(newline=newline):
+                raw = "older" + newline + recent
+                self.assertEqual(self.fetch(raw, budget), recent)
+
+    def test_remote_no_complete_line_after_cut(self) -> None:
+        self.assertEqual(self.fetch("partial" * 30, 20), "")
+
+    def test_remote_small_text_remains_unchanged(self) -> None:
+        raw = "Error: complete ä🙂\n"
+        self.assertEqual(self.fetch(raw, len(raw.encode("utf-8"))), raw)
+
+    def test_excerpt_removes_secret_before_320_character_cut(self) -> None:
+        prefix = "Error: " + "x" * 302 + " "
+        self.assertEqual(len(prefix), 310)
+        fabricated = "ghp_" + "Z" * 40
+        excerpt = analyze_logs.error_excerpt(prefix + fabricated)
+        self.assertNotIn("ghp_", excerpt)
+        self.assertNotIn("ZZZZZZ", excerpt)
+        self.assertIn("[REDACTED]", excerpt)
+
+    def test_excerpt_preserves_detail_after_long_redacted_value(self) -> None:
+        fragment = "FABRICATED_FRAGMENT_" * 40
+        raw = "Error: password=" + fragment + " recent synthetic detail"
+        excerpt = analyze_logs.error_excerpt(raw)
+        self.assertNotIn(fragment[:40], excerpt)
+        self.assertIn("recent synthetic detail", excerpt)
+        self.assertLessEqual(len(excerpt), analyze_logs.MAX_SNIPPET)
+
+    def test_retrieval_errors_redact_before_tail_limit(self) -> None:
+        fragment = "FABRICATED_FRAGMENT_" * 40
+        detail = "password=" + fragment + " recent synthetic error"
+        for mode, stdout, stderr in (
+            ("failed-stderr", "", detail),
+            ("failed-stdout", detail, ""),
+            ("routing-stderr", "", detail),
+        ):
+            with self.subTest(mode=mode):
+                result = subprocess.CompletedProcess(
+                    args=[], returncode=1, stdout=stdout, stderr=stderr)
+                function = (analyze_logs.fetch_routing_artifacts
+                            if mode == "routing-stderr"
+                            else analyze_logs.fetch_failed_logs)
+                with mock.patch.object(analyze_logs.subprocess, "run",
+                                       return_value=result):
+                    with mock.patch.object(analyze_logs.time, "sleep"):
+                        with self.assertRaises(RuntimeError) as caught:
+                            function("C31N/nbfm1-open-bci", 15)
+                message = str(caught.exception)
+                self.assertNotIn("FABRICATED_FRAGMENT_", message)
+                self.assertIn("recent synthetic error", message)
+                self.assertIn("[REDACTED]", message)
+                self.assertLessEqual(len(message), 330)
+
+
 class BoundedRoutingSummaryTests(unittest.TestCase):
     def write_reports(self, folder: Path, large: bool = True) -> None:
         """Invented report metrics, no actual board geometry or API."""

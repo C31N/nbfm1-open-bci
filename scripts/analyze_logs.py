@@ -60,7 +60,7 @@ def error_excerpt(raw: str) -> str:
         indices.update(range(max(0, i - 1), min(len(lines), i + 2)))
     if not indices:
         indices.update(range(max(0, len(lines) - 35), len(lines)))
-    selected = [f"L{i + 1}: {lines[i][:320]}" for i in sorted(indices)]
+    selected = [f"L{i + 1}: {redact(lines[i])[:320]}" for i in sorted(indices)]
     return redact("\n".join(selected[-MAX_LINES:]))[-MAX_SNIPPET:]
 
 
@@ -81,6 +81,20 @@ def read_local_log_tail(path: Path) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+def read_remote_log_tail(text: str) -> str:
+    """Bound decoded remote logs by UTF-8 bytes and keep complete lines."""
+    # A character tail limits the encoding work while retaining enough bytes
+    # to identify the preceding line boundary, even for multibyte text.
+    data = text[-(MAX_INPUT_BYTES + 1):].encode("utf-8")
+    if len(data) <= MAX_INPUT_BYTES:
+        return text
+    previous, data = data[-MAX_INPUT_BYTES - 1:-MAX_INPUT_BYTES], data[-MAX_INPUT_BYTES:]
+    if previous not in (b"\n", b"\r"):
+        newline = re.search(rb"[\r\n]", data)
+        data = data[newline.end():] if newline else b""
+    return data.decode("utf-8", errors="replace")
+
+
 def fetch_failed_logs(repo: str, run_id: int) -> str:
     """Use GitHub CLI read-only; never check out the failed commit."""
     if not REPO.fullmatch(repo) or run_id < 1:
@@ -93,8 +107,8 @@ def fetch_failed_logs(repo: str, run_id: int) -> str:
             errors="replace", check=False, timeout=70
         )
         if result.returncode == 0 and result.stdout.strip():
-            return result.stdout[-MAX_INPUT_BYTES:]
-        failure = redact((result.stderr or result.stdout)[-280:])
+            return read_remote_log_tail(result.stdout)
+        failure = redact(result.stderr or result.stdout)[-280:]
         if attempt < 2:
             time.sleep(3)
     raise RuntimeError("No failed-job logs available: " + failure)
@@ -333,7 +347,7 @@ def fetch_routing_artifacts(repo: str, run_id: int) -> str:
                                     check=False, timeout=100)
             if result.returncode == 0:
                 return routing_summary_from_dir(Path(tmp))
-            error = redact(result.stderr[-250:])
+            error = redact(result.stderr)[-250:]
             if attempt < 2:
                 time.sleep(4)
         raise RuntimeError("Routing JSON artifact retrieval failed: " + error)
