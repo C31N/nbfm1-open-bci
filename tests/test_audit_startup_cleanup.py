@@ -15,25 +15,25 @@ class Failure(RuntimeError):
 
 
 class P:
-    def __init__(self, status=None):
+    def __init__(self, status: int | None = None) -> None:
         self.status = status
 
-    def poll(self):
+    def poll(self) -> int | None:
         return self.status
 
 
 class AuditStartupCleanup(unittest.TestCase):
-    def run_case(self, fail=None):
+    def run_case(self, fail: str | None = None) -> None:
         stages = []
         group = []
 
         class PG:
-            def __init__(self):
+            def __init__(self) -> None:
                 self.stopped = 0
                 self.base = None
                 group.append(self)
 
-            def start(self, argv):
+            def start(self, argv: list[str]) -> P:
                 name = pathlib.Path(argv[1]).name
                 stage = {
                     "bci_bridge_runtime.py": "bridge",
@@ -49,14 +49,14 @@ class AuditStartupCleanup(unittest.TestCase):
                     raise Failure(stage)
                 return P(1 if fail == stage + "_exit" else None)
 
-            def stop(self):
+            def stop(self) -> None:
                 self.stopped += 1
                 assert (
                     self.base is not None and self.base.is_dir()
                 ), "cleanup after temporary directory removed"
                 stages.append("stop")
 
-        def wait(path, *_args):
+        def wait(path: pathlib.Path, *_args: object) -> None:
             stage = (
                 "socket" if pathlib.Path(path).name == "secure.sock" else "telemetry"
             )
@@ -64,7 +64,9 @@ class AuditStartupCleanup(unittest.TestCase):
             if fail == stage:
                 raise Failure(stage)
 
-        def collect(*_args, **_kwargs):
+        def collect(
+            *_args: object, **_kwargs: object
+        ) -> tuple[list[float], int, int, float]:
             stages.append("collect")
             if fail == "collect":
                 raise Failure("collect")
@@ -88,45 +90,45 @@ class AuditStartupCleanup(unittest.TestCase):
             self.assertEqual(stages[-1], "stop", stages)
             self.assertFalse(group[0].base.exists())
 
-    def test_bridge_start(self):
+    def test_bridge_start(self) -> None:
         self.run_case("bridge")
 
-    def test_socket_wait(self):
+    def test_socket_wait(self) -> None:
         self.run_case("socket")
 
-    def test_inference_start(self):
+    def test_inference_start(self) -> None:
         self.run_case("inference")
 
-    def test_simulator_start(self):
+    def test_simulator_start(self) -> None:
         self.run_case("simulator")
 
-    def test_telemetry_wait(self):
+    def test_telemetry_wait(self) -> None:
         self.run_case("telemetry")
 
-    def test_collect(self):
+    def test_collect(self) -> None:
         self.run_case("collect")
 
-    def test_bridge_exit(self):
+    def test_bridge_exit(self) -> None:
         self.run_case("bridge_exit")
 
-    def test_inference_exit(self):
+    def test_inference_exit(self) -> None:
         self.run_case("inference_exit")
 
-    def test_success(self):
+    def test_success(self) -> None:
         self.run_case()
 
-    def test_kill_reaped(self):
+    def test_kill_reaped(self) -> None:
         class Owned:
             pid = 987
 
-            def __init__(self):
+            def __init__(self) -> None:
                 self.waits = []
                 self.status = None
 
-            def poll(self):
+            def poll(self) -> int | None:
                 return self.status
 
-            def wait(self, timeout):
+            def wait(self, timeout: float) -> int:
                 self.waits.append(timeout)
                 if len(self.waits) == 1:
                     raise subprocess.TimeoutExpired("synthetic", timeout)
@@ -138,7 +140,7 @@ class AuditStartupCleanup(unittest.TestCase):
         pg.procs = [p]
         sent = []
 
-        def kill(pid, sig):
+        def kill(pid: int, sig: int) -> None:
             sent.append((pid, sig))
 
         with patch.object(a.os, "killpg", kill, create=True):
