@@ -105,6 +105,9 @@ class ProcessGroup:
                         os.killpg(p.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
+                    # Wait after escalation as well; returning immediately
+                    # after SIGKILL leaves child termination unconfirmed.
+                    p.wait(timeout=3)
 
 
 def wait_for(path: Path, timeout: float = 20.0) -> None:
@@ -173,42 +176,42 @@ def run_phase(root: Path, seconds: float, saturation: bool, hop_samples: int) ->
         telemetry = shm / "telemetry"
         sock = run / "secure.sock"
 
-        bridge = pg.start([
-            py, str(root / "bin/bci_bridge_runtime.py"),
-            "--socket", str(sock),
-            "--key-file", str(key),
-            "--arm-file", str(arm),
-            "--telemetry", str(telemetry),
-            "--router", str(root / "config/action_router.json"),
-            "--vocabulary", str(root / "config/phonemes.json"),
-            "--no-cursor",
-            "--no-ollama",
-        ])
-        wait_for(sock)
-
-        inference = pg.start([
-            py, str(root / "bin/bci_inference_daemon.py"),
-            "--source", "ring",
-            "--ring", str(ring),
-            "--engine", str(root / "models/nbfm1_fp16.engine"),
-            "--onnx", str(root / "models/nbfm1.onnx"),
-            "--cache", str(root / "engine-cache"),
-            "--socket", str(sock),
-            "--key-file", str(key),
-            "--hop-samples", str(hop_samples),
-        ])
-
-        sim_args = [
-            py, str(root / "bin/bci_signal_simulator.py"),
-            "--ring", str(ring),
-            "--slot-count", "8192",
-            "--seconds", str(max(seconds + 3.0, 10.0) if not saturation else 1000000.0),
-        ]
-        if saturation:
-            sim_args += ["--no-realtime", "--timestamp-now"]
-        pg.start(sim_args)
-
         try:
+            bridge = pg.start([
+                py, str(root / "bin/bci_bridge_runtime.py"),
+                "--socket", str(sock),
+                "--key-file", str(key),
+                "--arm-file", str(arm),
+                "--telemetry", str(telemetry),
+                "--router", str(root / "config/action_router.json"),
+                "--vocabulary", str(root / "config/phonemes.json"),
+                "--no-cursor",
+                "--no-ollama",
+            ])
+            wait_for(sock)
+
+            inference = pg.start([
+                py, str(root / "bin/bci_inference_daemon.py"),
+                "--source", "ring",
+                "--ring", str(ring),
+                "--engine", str(root / "models/nbfm1_fp16.engine"),
+                "--onnx", str(root / "models/nbfm1.onnx"),
+                "--cache", str(root / "engine-cache"),
+                "--socket", str(sock),
+                "--key-file", str(key),
+                "--hop-samples", str(hop_samples),
+            ])
+
+            sim_args = [
+                py, str(root / "bin/bci_signal_simulator.py"),
+                "--ring", str(ring),
+                "--slot-count", "8192",
+                "--seconds", str(max(seconds + 3.0, 10.0) if not saturation else 1000000.0),
+            ]
+            if saturation:
+                sim_args += ["--no-realtime", "--timestamp-now"]
+            pg.start(sim_args)
+
             wait_for(telemetry, 60.0)
             latencies, first_seq, last_seq, elapsed = collect_telemetry(
                 telemetry, duration=seconds, warmup=min(2.0, seconds * 0.2)
